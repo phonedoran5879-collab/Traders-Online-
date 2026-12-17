@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: wonhwa-exchange
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: SIM_GATE
+        value: "0.70"
+      - key: LOCAL_MATCH
+        value: "0.62"
+      # 데이터를 영구 보존하려면 PostgreSQL 연결 주소를 DATABASE_URL 로 넣으세요
+      # - key: DATABASE_URL
+      #   sync: false
