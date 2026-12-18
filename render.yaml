@@ -7,10 +7,15 @@ services:
     startCommand: npm start
     healthCheckPath: /healthz
     envVars:
+      - key: ADMIN_KEY          # 백업 관리 페이지(/admin.html) 비밀번호. 자동 생성됨
+        generateValue: true
+      - key: BACKUP_SEC         # 자동 백업 간격(초), 최소 3
+        value: "10"
       - key: SIM_GATE
         value: "0.70"
       - key: LOCAL_MATCH
         value: "0.62"
-      # 데이터를 영구 보존하려면 PostgreSQL 연결 주소를 DATABASE_URL 로 넣으세요
-      # - key: DATABASE_URL
-      #   sync: false
+      - key: DATABASE_URL       # 주 저장소 PostgreSQL 주소 (대시보드에서 입력)
+        sync: false
+      - key: BACKUP_DATABASE_URL # 백업 미러용 두 번째 PostgreSQL (선택)
+        sync: false

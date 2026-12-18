@@ -4,7 +4,9 @@ const http = require('http');
 const path = require('path');
 const crypto = require('crypto');
 const { Server } = require('socket.io');
-const store = require('./lib/store');
+const zlib = require('zlib');
+const { main: store, mirror } = require('./lib/store');
+const createBackup = require('./lib/backup');
 const V = require('./lib/vision');
 
 const PORT = process.env.PORT || 3000;
@@ -295,8 +297,8 @@ app.post('/api/create', route(req => {
   S.cards[card.id] = card;
   feats[card.id] = sc.f; coarse[card.id] = V.coarse(sc.f);
   imgs.set(card.id, sc.buf);
-  store.set('feat:' + card.id, V.pack(sc.f)).catch(console.error);
-  store.set('img:' + card.id, sc.buf.toString('base64')).catch(console.error);
+  putBoth('feat:' + card.id, V.pack(sc.f));
+  putBoth('img:' + card.id, sc.buf.toString('base64'));
   scans.delete(req.body.scanId);
 
   if (mode === 'creator') for (let i = 0; i < supply; i++) mint(card, u.id, '발행');
@@ -317,7 +319,7 @@ app.post('/api/create', route(req => {
 app.get('/img/:id', async (req, res) => {
   let b = imgs.get(req.params.id);
   if (!b && S.cards[req.params.id]) {
-    const s = await store.get('img:' + req.params.id).catch(() => null);
+    const s = await getBoth('img:' + req.params.id);
     if (s) { b = Buffer.from(s, 'base64'); imgs.set(req.params.id, b); }
   }
   if (!b) return res.status(404).end();
@@ -599,19 +601,145 @@ app.get('/api/rank', route(req => {
 
 app.get('/healthz', (req, res) => res.send('ok'));
 
+// ───────── 저장 도우미 (주 저장소 + 백업 미러) ─────────
+function putBoth(k, v) {
+  store.set(k, v).catch(e => console.error('[store]', k, e.message));
+  if (mirror) mirror.set(k, v).catch(e => console.error('[mirror]', k, e.message));
+}
+async function getBoth(k) {
+  let v = await store.get(k).catch(() => null);
+  if (!v && mirror) {
+    v = await mirror.get(k).catch(() => null);
+    if (v) store.set(k, v).catch(() => {}); // 주 저장소에 없던 것을 되살림
+  }
+  return v;
+}
+async function loadFeats() {
+  for (const k of Object.keys(feats)) { delete feats[k]; delete coarse[k]; }
+  for (const id of Object.keys(S.cards)) {
+    const p = await getBoth('feat:' + id);
+    if (p) { feats[id] = V.unpack(p); coarse[id] = V.coarse(feats[id]); }
+    else console.warn('[boot] 특징 데이터 없음:', id);
+  }
+}
+async function writeState() {
+  const json = JSON.stringify(S);
+  await store.set('state', json);
+}
+
+// ───────── 자동 백업 ─────────
+const BACKUP_SEC = Math.max(3, Number(process.env.BACKUP_SEC || 10));
+const backup = createBackup({ main: store, mirror, getState: () => S, intervalSec: BACKUP_SEC });
+
+// ───────── 관리자 (백업 목록·수동 백업·복원·내보내기·가져오기) ─────────
+const ADMIN_KEY = process.env.ADMIN_KEY || '';
+function admin(req) {
+  if (!ADMIN_KEY) fail('서버에 ADMIN_KEY 환경 변수를 먼저 설정하세요');
+  const k = req.get('x-admin') || '';
+  if (k.length !== ADMIN_KEY.length || !crypto.timingSafeEqual(Buffer.from(k), Buffer.from(ADMIN_KEY))) {
+    const e = new GErr('관리자 키가 틀렸습니다'); e.code = 403; throw e;
+  }
+}
+const aroute = fn => async (req, res) => {
+  try { admin(req); res.json(await fn(req, res)); }
+  catch (e) { if (!(e instanceof GErr)) console.error(e); res.status(e.code || 400).json({ error: e.message }); }
+};
+app.get('/api/admin/status', aroute(async () => ({
+  backup: backup.status(), list: backup.list(),
+  counts: { users: Object.keys(S.users).length, cards: Object.keys(S.cards).length, copies: Object.keys(S.copies).length },
+  persistent: require('./lib/store').persistent,
+  thresholds: { SIM_GATE: CFG.SIM_GATE, LOCAL_MATCH: CFG.LOCAL_MATCH },
+})));
+app.post('/api/admin/backup', aroute(async () => {
+  await writeState();
+  const r = await backup.snapshot('manual');
+  need(r, '백업에 실패했습니다');
+  return r;
+}));
+async function replaceState(next, why) {
+  await backup.snapshot('before-restore');
+  S = next;
+  await loadFeats();
+  await writeState();
+  backup.markCurrent(S);
+  news(`운영자가 서버를 ${why} 시점으로 되돌렸습니다`, 'system');
+  save();
+  io.emit('reload');
+}
+app.post('/api/admin/restore', aroute(async req => {
+  const k = String(req.body.k || '');
+  need(/^bk:\d+:/.test(k), '백업을 고르세요');
+  let st;
+  try { st = await backup.load(k); } catch (e) {
+    need(mirror, e.message);
+    st = await backup.load(k, mirror);
+  }
+  await replaceState(st, new Date(+k.split(':')[1] + 9 * 3600e3).toISOString().replace('T', ' ').slice(0, 19));
+  return { ok: true };
+}));
+// 전체 내보내기: 상태 + 모든 카드의 특징 데이터 + 이미지 (gzip)
+app.get('/api/admin/export', async (req, res) => {
+  try { admin(req); } catch (e) { return res.status(e.code || 400).json({ error: e.message }); }
+  const out = { v: 1, at: Date.now(), state: S, feats: {}, imgs: {} };
+  for (const id of Object.keys(S.cards)) {
+    out.feats[id] = await getBoth('feat:' + id);
+    out.imgs[id] = await getBoth('img:' + id);
+  }
+  const gz = zlib.gzipSync(JSON.stringify(out));
+  res.set('Content-Type', 'application/gzip')
+    .set('Content-Disposition', `attachment; filename="wonhwa-full-${new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 16).replace(/[:T]/g, '-')}.json.gz"`)
+    .send(gz);
+});
+app.post('/api/admin/import', express.raw({ type: '*/*', limit: '500mb' }), aroute(async req => {
+  let data;
+  try { data = JSON.parse(zlib.gunzipSync(req.body).toString('utf8')); } catch { fail('전체 백업 파일(.json.gz)이 아닙니다'); }
+  need(data && data.state && data.state.users && data.state.cards, '손상된 백업 파일입니다');
+  for (const [id, v] of Object.entries(data.feats || {})) if (v) { await store.set('feat:' + id, v); if (mirror) await mirror.set('feat:' + id, v).catch(() => {}); }
+  for (const [id, v] of Object.entries(data.imgs || {})) if (v) { await store.set('img:' + id, v); imgs.delete(id); if (mirror) await mirror.set('img:' + id, v).catch(() => {}); }
+  await replaceState(data.state, '가져온 백업 파일');
+  return { ok: true, cards: Object.keys(S.cards).length };
+}));
+
 // ───────── 시작 ─────────
+async function loadState() {
+  const tryParse = s => { try { const o = JSON.parse(s); return o && o.users && o.cards ? o : null; } catch { return null; } };
+  const raw = await store.get('state').catch(() => null);
+  let st = tryParse(raw);
+  if (st) return st;
+  if (raw) console.warn('[boot] 저장된 상태가 손상되어 백업에서 복구합니다');
+  let b = await backup.latestValid(store);
+  if (b) { console.warn('[boot] 백업에서 복구:', b.k); return b.state; }
+  if (mirror) {
+    st = tryParse(await mirror.get('state').catch(() => null));
+    if (st) { console.warn('[boot] 미러의 상태로 복구'); return st; }
+    b = await backup.latestValid(mirror);
+    if (b) { console.warn('[boot] 미러 백업에서 복구:', b.k); return b.state; }
+  }
+  return blank();
+}
+
+let closing = false;
+async function shutdown(sig) {
+  if (closing) return;
+  closing = true;
+  console.log(`[${sig}] 종료 전 저장·백업`);
+  try { await writeState(); await backup.snapshot('shutdown'); } catch (e) { console.error(e.message); }
+  process.exit(0);
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+
 (async () => {
   await store.init();
-  const raw = await store.get('state');
-  S = raw ? JSON.parse(raw) : blank();
-  for (const id of Object.keys(S.cards)) {
-    const p = await store.get('feat:' + id);
-    if (p) { feats[id] = V.unpack(p); coarse[id] = V.coarse(feats[id]); }
-  }
+  if (mirror) await mirror.init();
+  await backup.init();
+  S = await loadState();
+  await loadFeats();
   setInterval(async () => {
-    if (!dirty) return;
+    if (!dirty || closing) return;
     dirty = false;
-    try { await store.set('state', JSON.stringify(S)); } catch (e) { dirty = true; console.error('[save]', e.message); }
-  }, 1500);
-  server.listen(PORT, () => console.log(`원화 거래소 서버 :${PORT} · 카드 ${Object.keys(S.cards).length}장`));
+    try { await writeState(); } catch (e) { dirty = true; console.error('[save]', e.message); }
+  }, 1000);
+  backup.start();
+  server.listen(PORT, () => console.log(`원화 거래소 서버 :${PORT} · 카드 ${Object.keys(S.cards).length}장 · 자동 백업 ${BACKUP_SEC}초마다${mirror ? ' (미러 포함)' : ''}`));
 })();
