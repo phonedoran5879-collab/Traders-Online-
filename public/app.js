@@ -37,15 +37,16 @@ function left(end) {
 function cardHTML(card, copy, extra = '') {
   const badge = copy && copy.last ? '최후의 1장' : copy && copy.tag ? copy.tag : card.alive === 0 ? '사라짐' : '';
   const lock = copy && copy.locked ? { L: '판매 중', A: '경매 중', O: '교환 대기' }[copy.locked] : '';
-  return `<div class="tcard ${RC[card.rarity]} ${extra}" data-card="${card.id}" ${copy ? `data-copy="${copy.id}"` : ''}>
-    <div class="art"><img loading="lazy" src="/img/${card.id}" alt=""></div>
+  const ha = Holo.holoAttrs(card);
+  return `<div class="tcard ${RC[card.rarity]} ${ha.cls} ${extra}" style="${ha.style}" data-card="${card.id}" ${copy ? `data-copy="${copy.id}"` : ''}>
+    ${ha.type === 'frame' ? Holo.layers('frame') : ''}<div class="art"><img loading="lazy" src="/img/${card.id}" alt="" draggable="false">${ha.type !== 'frame' ? Holo.layers(ha.type) : ''}</div>
     <div class="meta"><b>${esc(card.name)}</b><span>${copy ? `#${copy.serial}/${card.supply}` : `${card.alive}/${card.supply}`}</span></div>
     ${badge ? `<div class="badge">${badge}</div>` : ''}${lock ? `<div class="lock">${lock}</div>` : ''}</div>`;
 }
 const MODALS = [];
 function modal(html, opt = {}) {
   const m = document.createElement('div');
-  m.className = 'modal' + (opt.wide ? ' wide' : '');
+  m.className = 'modal' + (opt.wide ? ' wide' : '') + (opt.cls ? ' ' + opt.cls : '');
   m.innerHTML = `<div class="sheet"><div class="grab"></div><button class="x" title="닫기 (Esc)">×</button>${html}</div>`;
   m.addEventListener('click', e => { if (e.target === m || e.target.classList.contains('x')) closeModal(m); });
   $('#modals').append(m);
@@ -313,11 +314,42 @@ function spark(sales) {
   return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><polyline points="${pts}" fill="none" stroke="#d9a752" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>
     <div class="row muted"><span>최저 ${num(mn)}</span><span style="text-align:right">최고 ${num(mx)}</span></div>`;
 }
+// ───────── 3D 카드 보기 ─────────
+const c3tools = (full = true) => `<div class="c3-tools"><button class="sm" data-act="flip">↻ 뒤집기</button><button class="sm" data-act="spin">⟳ 한 바퀴</button>${full ? '<button class="sm gold" data-act="full">⤢ 크게 돌려 보기</button>' : ''}</div>`;
+function bindC3Tools(root, c3, card, copy) {
+  root.querySelectorAll('[data-act]').forEach(b => b.onclick = async () => {
+    const a = b.dataset.act;
+    if (a === 'flip') c3.flip(); else if (a === 'spin') c3.spin(); else if (a === 'zoom') c3.resetZoom();
+    else if (a === 'full') openInspector(card, copy);
+    else if (a === 'gyro') { const ok = await c3.gyro(); toast(ok ? '휴대폰을 기울여 보세요' : '기울기 센서를 쓸 수 없습니다'); if (ok) b.disabled = true; }
+  });
+}
+function mountC3(m, card, copy, size) {
+  const host = m.querySelector('.c3host');
+  const c3 = new Holo.Card3D(host, { card, copy, size, auto: true });
+  const prev = m.onclose; m.onclose = () => { c3.destroy(); if (prev) prev(); };
+  bindC3Tools(host.nextElementSibling, c3, card, copy);
+  return c3;
+}
+function openInspector(card, copy) {
+  const m = modal(`<div class="c3host"></div><div class="c3-tools">
+      <button class="sm" data-act="flip">↻ 뒤집기</button><button class="sm" data-act="spin">⟳ 한 바퀴</button>
+      ${IS_TOUCH ? '<button class="sm" data-act="gyro">기울여서 보기</button>' : ''}<button class="sm" data-act="zoom">원래 크기</button></div>
+    <div class="insp-hint">${IS_TOUCH ? '끌어서 돌리기 · 세게 밀면 휙 돌아가요 · 두 번 탭하면 뒤집기 · 두 손가락으로 확대' : '끌어서 돌리기 · 마우스를 올리면 기울어져요 · 휠로 확대 · 더블클릭 또는 <kbd>F</kbd> 뒤집기 · <kbd>Space</kbd> 한 바퀴 · <kbd>0</kbd> 원래 크기'}</div>`, { cls: 'insp' });
+  const c3 = new Holo.Card3D(m.querySelector('.c3host'), { card, copy });
+  m.onclose = () => c3.destroy();
+  bindC3Tools(m.querySelector('.c3-tools'), c3, card, copy);
+  m.onkey = e => {
+    if (e.key === 'f' || e.key === 'F') c3.flip();
+    else if (e.code === 'Space') { e.preventDefault(); c3.spin(); }
+    else if (e.key === '0') c3.resetZoom();
+  };
+}
 const openCard = guard(async id => {
   const d = await api('/api/card/' + id);
   const c = d.card;
   const m = modal(`<h3>${esc(c.name)} <span class="rar ${c.rarity}">${c.rarity}</span></h3>
-    <div class="bigart">${cardHTML(c)}</div>
+    <div class="c3host"></div>${c3tools()}
     ${c.desc ? `<p>${esc(c.desc)}</p>` : ''}${c.tags.length ? `<p class="muted">${c.tags.map(t => '#' + esc(t)).join(' ')}</p>` : ''}
     <div class="stats"><div><b>${c.supply}</b><span>발행 한도</span></div><div><b>${c.minted}</b><span>발행됨</span></div><div><b>${c.alive}</b><span>현존</span></div><div><b>${num(c.lastPrice)}</b><span>최근가</span></div></div>
     <p class="muted">창작자 <a class="u" data-user="${esc(c.creator)}">${esc(c.creator)}</a> · ${c.mode === 'field' ? '현장 발굴' : '창작자 보유'}${c.useSeal ? ' · 봉인 코드' : ''}${c.discoverer ? ` · 발견자 ${esc(c.discoverer)}` : ''}</p>
@@ -328,6 +360,7 @@ const openCard = guard(async id => {
     ${d.seals ? `<h2>봉인 코드 (창작자만 보임)</h2><p class="muted">실물 카드 뒷면에 하나씩 적어 주세요. 촬영 + 코드가 맞아야 발굴됩니다.</p><div class="codes">${d.seals.map(s => `<span class="${s.usedBy ? 'used' : ''}" title="${esc(s.usedBy || '')}">${s.code}</span>`).join('')}</div>` : ''}
     <h2>사본 ${d.copies.length}장</h2>
     ${d.copies.map(x => `<div class="row" style="margin:5px 0;font-size:14px"><span style="flex:.4">#${x.serial}</span><span>${x.burned ? '<span class="muted">소각됨</span>' : `<a class="u" data-user="${esc(x.owner)}">${esc(x.owner)}</a>`}</span><span class="muted">${x.last ? '최후의 1장' : x.tag}</span><button class="sm" data-hist="${x.id}">이력</button></div>`).join('')}`);
+  mountC3(m, c, null, 250);
   m.querySelectorAll('[data-user]').forEach(a => a.onclick = () => openUser(a.dataset.user));
   m.querySelectorAll('[data-hist]').forEach(b => b.onclick = () => openHistory(b.dataset.hist));
   m.querySelectorAll('[data-buy2]').forEach(b => b.onclick = guard(async () => {
@@ -358,7 +391,7 @@ function openMyCopy(copyId) {
   const card = c.card;
   const lockMsg = c.locked ? `<div class="result bad">지금 ${{ L: '판매 중', A: '경매 중', O: '교환 제안에 묶여' }[c.locked]}입니다. 먼저 해제해야 다른 행동을 할 수 있습니다.</div>` : '';
   const m = modal(`<h3>${esc(card.name)} #${c.serial}/${card.supply}</h3>
-    <div class="bigart" style="max-width:200px">${cardHTML(card, c)}</div>
+    <div class="c3host"></div>${c3tools()}
     <div class="row"><button id="info">카드 정보</button><button id="hist">소유 계보</button></div>
     ${lockMsg}${c.locked ? '' : `
     <h2>판매 등록</h2><div class="row"><input id="sp" type="number" inputmode="numeric" placeholder="가격 (잉크)" value="${card.lastPrice || card.floor || ''}"><button class="gold" id="sell" style="flex:.5">등록</button></div>
@@ -367,6 +400,7 @@ function openMyCopy(copyId) {
     <div class="row" style="margin-top:6px"><select id="am"><option value="10">10분</option><option value="60" selected>1시간</option><option value="360">6시간</option><option value="1440">24시간</option></select><button class="gold" id="auc">출품</button></div>
     <h2>소각</h2><p class="muted">이 사본은 영원히 사라지고 「${esc(card.name)}」의 현존 수가 줄어듭니다. 재 ${{ '유일': 100, '전설': 30, '희귀': 10, '일반': 3 }[card.rarity]}개를 얻습니다.</p>
     <button class="red" id="burn">소각하기</button>`}`);
+  mountC3(m, card, c, 220);
   m.querySelector('#info').onclick = () => openCard(card.id);
   m.querySelector('#hist').onclick = () => openHistory(c.id);
   if (c.locked) return;
@@ -668,6 +702,30 @@ function previewStep(m, src, pts) {
   run();
 }
 
+const HOLO_TYPES = [['none', '없음'], ['foil', '포일'], ['rainbow', '레인보우'], ['sparkle', '반짝이'], ['cosmos', '코스모스'], ['gold', '골드'], ['frame', '테두리']];
+function makePattern(img, invert, fit) {
+  const iw = img.naturalWidth, ih = img.naturalHeight;
+  let w, h;
+  if (fit === 'tile') { const k = Math.min(1, 400 / Math.max(iw, ih)); w = Math.round(iw * k); h = Math.round(ih * k); }
+  else { w = 360; h = 504; }
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d');
+  if (fit === 'tile') g.drawImage(img, 0, 0, w, h);
+  else { const k = Math.max(w / iw, h / ih); g.drawImage(img, (w - iw * k) / 2, (h - ih * k) / 2, iw * k, ih * k); } // 카드 비율로 꽉 채워 자르기
+  const id = g.getImageData(0, 0, w, h), d = id.data, n = w * h;
+  let transp = 0; for (let i = 0; i < n; i++) if (d[i * 4 + 3] < 250) transp++;
+  const useAlpha = transp > n * .05; // 투명 PNG면 그려진 부분을 그대로 모양으로
+  const L = new Float32Array(n);
+  for (let i = 0; i < n; i++) L[i] = useAlpha ? d[i * 4 + 3] : .3 * d[i * 4] + .59 * d[i * 4 + 1] + .11 * d[i * 4 + 2];
+  const sorted = Float32Array.from(L).sort(), lo = sorted[Math.floor(n * .01)], hi = Math.max(lo + 1, sorted[Math.floor(n * .99)]);
+  for (let i = 0; i < n; i++) {
+    let a = (L[i] - lo) / (hi - lo); a = a < 0 ? 0 : a > 1 ? 1 : a;
+    if (invert) a = 1 - a;
+    d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = 255; d[i * 4 + 3] = Math.round(a * 255);
+  }
+  g.putImageData(id, 0, 0);
+  return c.toDataURL('image/png');
+}
 async function judge(m, cv) {
   const box = m.querySelector('#cs2');
   const dataUrl = cv.toDataURL('image/jpeg', 0.9);
@@ -705,18 +763,87 @@ async function judge(m, cv) {
       <label>발행 방식</label><select id="cm"><option value="creator">창작자 보유 — 전량을 내가 받아 팔거나 나눠 줌</option><option value="field">현장 발굴 — 나는 #1만, 실물을 찍은 사람이 1장씩 받음</option></select>
       <div id="fieldOpts" class="hidden"><div class="chk"><input type="checkbox" id="cseal"><span>봉인 코드 사용 (실물 뒷면 코드까지 맞아야 발굴, 복제 방지)</span></div>
       <label>실물 위치 힌트 (선택)</label><input id="ch" maxlength="120" placeholder="예: 시청역 근처 카페 책장 어딘가"></div>
-      <p class="muted">등록 후에는 수량과 발행 방식을 바꿀 수 없고, 이 그림과 비슷한 그림은 누구도 새로 등록할 수 없습니다.</p>
+      <h2>홀로 효과</h2>
+      <div class="holopick">${HOLO_TYPES.map(([k, n]) => `<button data-holo="${k}" class="${k === 'none' ? 'on' : ''}"><i class="sw-${k}"></i>${n}</button>`).join('')}</div>
+      <div id="holoOpts" class="hidden">
+        <label>세기 <b id="hiv">80</b>%</label><input type="range" id="hi" min="20" max="100" value="80">
+        <label>홀로 모양 (선택)</label>
+        <p class="muted" style="margin:0">흑백 그림을 올리면 <b>밝은 부분에만</b> 홀로가 생겨요. 별·무늬·글자·로고 무엇이든 됩니다. 배경이 투명한 PNG는 그려진 부분에 생겨요.</p>
+        <div class="patbox"><img id="patImg" class="hidden" alt=""><button id="patUp">모양 이미지 올리기</button><button id="patDel" class="hidden">빼기</button></div>
+        <input type="file" accept="image/*" id="patFile" class="hidden">
+        <div id="patOpts" class="hidden">
+          <div class="chk"><input type="checkbox" id="patInv"><span>반전 (어두운 부분에 홀로)</span></div>
+          <div class="seg"><button data-fit="stretch" class="on">카드에 맞춰 늘이기</button><button data-fit="tile">무늬처럼 반복</button></div>
+          <div id="tileOpt" class="hidden"><label>무늬 크기 <b id="tsv">30</b>%</label><input type="range" id="ts" min="8" max="100" value="30"></div>
+        </div>
+      </div>
+      <h2>미리보기</h2><div id="holoPrev"></div><div class="c3-tools"><button class="sm" data-act="flip">↻ 뒤집기</button><button class="sm" data-act="spin">⟳ 한 바퀴</button></div>
+      <p class="muted" style="text-align:center">${IS_TOUCH ? '끌어서 돌려 보세요' : '끌거나 마우스를 올려 보세요'}</p>
+      <p class="muted">등록 후에는 수량·발행 방식·홀로를 바꿀 수 없고, 이 그림과 비슷한 그림은 누구도 새로 등록할 수 없습니다.</p>
       <button class="gold" id="create" style="width:100%">원화 등록하기</button>${again}`);
+    const H = { type: 'none', i: 0.8, fit: 'stretch', tile: 30, src: null, inv: false, pat: null };
+    let prev = null;
+    const supplyNow = () => Math.max(1, Number(box.querySelector('#cq2').value) || 1);
+    const rarityOf = n => n === 1 ? '유일' : n <= 10 ? '전설' : n <= 100 ? '희귀' : '일반';
+    const showPrev = () => {
+      if (prev) prev.destroy();
+      const card = { id: 'preview', name: box.querySelector('#cn').value || '이름 없는 원화', supply: supplyNow(), rarity: rarityOf(supplyNow()),
+        holo: { type: H.type, i: H.i, fit: H.fit, tile: H.tile, pat: !!H.pat } };
+      prev = new Holo.Card3D(box.querySelector('#holoPrev'), { card, art: dataUrl, patUrl: H.pat, auto: true, size: 230 });
+      bindC3Tools(box.querySelector('#holoPrev').nextElementSibling, prev, card, null);
+    };
+    const oldClose = m.onclose; m.onclose = () => { if (prev) prev.destroy(); if (oldClose) oldClose(); };
+    const remakePat = () => { H.pat = H.src ? makePattern(H.src, H.inv, H.fit) : null; showPrev(); };
+    box.querySelectorAll('[data-holo]').forEach(b => b.onclick = () => {
+      H.type = b.dataset.holo;
+      box.querySelectorAll('[data-holo]').forEach(x => x.classList.toggle('on', x === b));
+      box.querySelector('#holoOpts').classList.toggle('hidden', H.type === 'none');
+      showPrev();
+    });
+    box.querySelector('#hi').oninput = e => {
+      H.i = e.target.value / 100; box.querySelector('#hiv').textContent = e.target.value;
+      box.querySelector('#holoPrev .c3-front').style.setProperty('--hi', H.i);
+    };
+    box.querySelector('#patUp').onclick = () => box.querySelector('#patFile').click();
+    box.querySelector('#patFile').onchange = e => {
+      const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+      const img = new Image();
+      img.onload = () => {
+        H.src = img; box.querySelector('#patImg').src = img.src;
+        ['#patImg', '#patDel', '#patOpts'].forEach(q => box.querySelector(q).classList.remove('hidden'));
+        box.querySelector('#patUp').textContent = '다른 이미지';
+        remakePat();
+      };
+      img.onerror = () => toast('이미지를 열 수 없습니다');
+      img.src = URL.createObjectURL(f);
+    };
+    box.querySelector('#patDel').onclick = () => {
+      H.src = null; ['#patImg', '#patDel', '#patOpts'].forEach(q => box.querySelector(q).classList.add('hidden'));
+      box.querySelector('#patUp').textContent = '모양 이미지 올리기'; remakePat();
+    };
+    box.querySelector('#patInv').onchange = e => { H.inv = e.target.checked; remakePat(); };
+    box.querySelectorAll('[data-fit]').forEach(b => b.onclick = () => {
+      H.fit = b.dataset.fit; box.querySelectorAll('[data-fit]').forEach(x => x.classList.toggle('on', x === b));
+      box.querySelector('#tileOpt').classList.toggle('hidden', H.fit !== 'tile'); remakePat();
+    });
+    box.querySelector('#ts').oninput = e => { H.tile = +e.target.value; box.querySelector('#tsv').textContent = e.target.value; };
+    box.querySelector('#ts').onchange = () => showPrev();
+    box.querySelector('#cn').onchange = showPrev; box.querySelector('#cq2').onchange = showPrev;
+    showPrev();
     box.querySelector('#cm').onchange = e => box.querySelector('#fieldOpts').classList.toggle('hidden', e.target.value !== 'field');
     box.querySelector('#create').onclick = guard(async () => {
       const j = await api('/api/create', {
         scanId: r.scanId, name: box.querySelector('#cn').value, desc: box.querySelector('#cd').value, tags: box.querySelector('#ct').value,
         supply: Number(box.querySelector('#cq2').value), mode: box.querySelector('#cm').value, useSeal: box.querySelector("#cseal").checked, hint: box.querySelector('#ch').value,
+        holo: { type: H.type, i: H.i, fit: H.fit, tile: H.tile }, holoPattern: H.type !== 'none' ? H.pat : null,
       });
+      if (prev) { prev.destroy(); prev = null; }
       box.innerHTML = `<div class="result ok">「${esc(j.card.name)}」 등록 완료! ${j.card.rarity} · ${j.card.supply}장</div>
-        <div class="bigart" style="max-width:200px">${cardHTML(j.card)}</div>
+        <div class="c3host"></div>
         ${j.codes.length ? `<h2>봉인 코드 ${j.codes.length}개</h2><p class="muted">실물 카드마다 뒷면에 하나씩 적어 주세요. 카드 정보 화면에서 언제든 다시 볼 수 있습니다.</p><div class="codes">${j.codes.map(c => `<span>${c}</span>`).join('')}</div><button id="copyCodes">코드 모두 복사</button>` : ''}
         <button class="gold" id="done" style="width:100%;margin-top:10px">확인</button>`;
+      const done3 = new Holo.Card3D(box.querySelector('.c3host'), { card: j.card, size: 220, auto: true }); done3.spin();
+      const oc = m.onclose; m.onclose = () => { done3.destroy(); if (oc) oc(); };
       const cc = box.querySelector('#copyCodes'); if (cc) cc.onclick = () => navigator.clipboard.writeText(j.codes.join('\n')).then(() => toast('복사했습니다'));
       box.querySelector('#done').onclick = () => { closeModal(m); go('mine'); };
     });
