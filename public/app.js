@@ -16,6 +16,7 @@ async function api(path, body) {
   const j = await r.json().catch(() => ({ error: '서버 응답을 읽지 못했습니다' }));
   if (r.status === 401) { logout(); throw new Error(j.error); }
   if (!r.ok) throw new Error(j.error || '오류');
+  if (body && navigator.vibrate) navigator.vibrate(12);
   return j;
 }
 function toast(msg) {
@@ -41,44 +42,139 @@ function cardHTML(card, copy, extra = '') {
     <div class="meta"><b>${esc(card.name)}</b><span>${copy ? `#${copy.serial}/${card.supply}` : `${card.alive}/${card.supply}`}</span></div>
     ${badge ? `<div class="badge">${badge}</div>` : ''}${lock ? `<div class="lock">${lock}</div>` : ''}</div>`;
 }
-function modal(html) {
+const MODALS = [];
+function modal(html, opt = {}) {
   const m = document.createElement('div');
-  m.className = 'modal';
-  m.innerHTML = `<div class="sheet"><button class="x">×</button>${html}</div>`;
-  m.addEventListener('click', e => { if (e.target === m || e.target.classList.contains('x')) m.remove(); });
+  m.className = 'modal' + (opt.wide ? ' wide' : '');
+  m.innerHTML = `<div class="sheet"><div class="grab"></div><button class="x" title="닫기 (Esc)">×</button>${html}</div>`;
+  m.addEventListener('click', e => { if (e.target === m || e.target.classList.contains('x')) closeModal(m); });
   $('#modals').append(m);
+  if (!MODALS.length) history.pushState({ modal: 1 }, ''); // 뒤로가기 버튼으로 닫을 수 있게
+  MODALS.push(m);
+  // 모바일: 손잡이를 잡고 아래로 쓸어 닫기
+  const sheet = m.querySelector('.sheet'), grab = m.querySelector('.grab');
+  let y0 = null;
+  grab.onpointerdown = e => { y0 = e.clientY; grab.setPointerCapture(e.pointerId); sheet.style.transition = 'none'; };
+  grab.onpointermove = e => { if (y0 !== null) sheet.style.transform = `translateY(${Math.max(0, e.clientY - y0)}px)`; };
+  grab.onpointerup = grab.onpointercancel = e => {
+    if (y0 === null) return;
+    const dy = e.clientY - y0; y0 = null; sheet.style.transition = ''; sheet.style.transform = '';
+    if (dy > 90) closeModal(m);
+  };
   return m;
 }
-function closeAll() { $('#modals').innerHTML = ''; }
+function dropModal(m) {
+  const i = MODALS.indexOf(m); if (i < 0) return;
+  MODALS.splice(i, 1);
+  if (m.onclose) m.onclose();
+  m.parentNode && m.parentNode.removeChild(m);
+}
+let ignorePop = false;
+function closeModal(m) {
+  if (!MODALS.includes(m)) return;
+  dropModal(m);
+  if (!MODALS.length && history.state && history.state.modal) { ignorePop = true; history.back(); }
+}
+window.addEventListener('popstate', () => {
+  if (ignorePop) { ignorePop = false; return; }
+  const m = MODALS[MODALS.length - 1];
+  if (!m) return;
+  dropModal(m);
+  if (MODALS.length) history.pushState({ modal: 1 }, '');
+});
+function closeAll() {
+  while (MODALS.length) dropModal(MODALS[MODALS.length - 1]);
+  if (history.state && history.state.modal) { ignorePop = true; history.back(); }
+}
 
 // ───────── 로그인 ─────────
 function logout() { TOKEN = null; localStorage.removeItem('wh_token'); $('#app').classList.add('hidden'); $('#login').classList.remove('hidden'); }
 async function enter(path) {
   const j = await api(path, { name: $('#lname').value, pass: $('#lpass').value });
   TOKEN = j.token; localStorage.setItem('wh_token', TOKEN);
-  await boot();
+  await socket.on('reload', () => location.reload());
+
+// ───────── 키보드 (PC) ─────────
+const typing = () => /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '');
+document.addEventListener('keydown', e => {
+  const top = MODALS[MODALS.length - 1];
+  if (e.key === 'Escape' && top) { e.preventDefault(); closeModal(top); return; }
+  if (top && top.onkey && !typing()) { top.onkey(e); return; }
+  if (top || typing() || e.ctrlKey || e.metaKey || e.altKey || $('#app').classList.contains('hidden')) return;
+  const tabs = { '1': 'market', '2': 'cards', '3': 'mine', '4': 'news' };
+  if (tabs[e.key]) go(tabs[e.key]);
+  else if (e.key === 'c' || e.key === 'C') openCapture();
+  else if (e.key === '/') { e.preventDefault(); if (VIEW !== 'cards') { go('cards'); setTimeout(() => $('#cq')?.focus(), 400); } else $('#cq')?.focus(); }
+  else if (e.key === '?') showKeys();
+});
+document.addEventListener('keyup', e => { const top = MODALS[MODALS.length - 1]; if (top && top.onkeyup) top.onkeyup(e); });
+function showKeys() {
+  modal(`<h3>단축키</h3><div class="keylist">
+    <div><kbd>1</kbd>~<kbd>4</kbd><span>거래소 · 도감 · 내 카드 · 소식</span></div>
+    <div><kbd>C</kbd><span>원화 촬영 / 이미지 열기</span></div>
+    <div><kbd>Ctrl</kbd>+<kbd>V</kbd><span>복사한 그림 바로 등록 (화면 캡처 등)</span></div>
+    <div><kbd>/</kbd><span>카드 검색</span></div>
+    <div><kbd>Esc</kbd><span>창 닫기</span></div>
+    <div><kbd>←↑→↓</kbd><span>모서리 1px 이동 (<kbd>Shift</kbd> 10px)</span></div>
+    <div><kbd>Tab</kbd><span>다음 모서리</span></div>
+    <div><kbd>Space</kbd><span>미리보기에서 원본 비교</span></div>
+    <div><kbd>Enter</kbd><span>다음 단계 / 판정</span></div></div>`);
+}
+$('#keysBtn').onclick = showKeys;
+
+// ───────── 이미지 끌어놓기 · 붙여넣기 ─────────
+function captureFile(file) {
+  if (!ME) return;
+  const top = MODALS[MODALS.length - 1];
+  if (top && top.querySelector('#cs1') && !top.querySelector('#cs1').classList.contains('hidden')) loadPhoto(top, file);
+  else { closeAll(); setTimeout(() => openCapture(file), 50); }
+}
+window.addEventListener('paste', e => {
+  if (typing()) return;
+  const item = [...(e.clipboardData?.items || [])].find(i => i.type.startsWith('image/'));
+  if (item) { e.preventDefault(); captureFile(item.getAsFile()); }
+});
+let dragN = 0;
+window.addEventListener('dragenter', e => { if ([...e.dataTransfer.types].includes('Files')) { dragN++; document.body.classList.add('dragging'); } });
+window.addEventListener('dragleave', () => { if (--dragN <= 0) { dragN = 0; document.body.classList.remove('dragging'); } });
+window.addEventListener('dragover', e => e.preventDefault());
+window.addEventListener('drop', e => {
+  e.preventDefault(); dragN = 0; document.body.classList.remove('dragging');
+  const f = [...e.dataTransfer.files].find(f => f.type.startsWith('image/'));
+  if (f) captureFile(f);
+});
+
+boot();
 }
 $('#btnLogin').onclick = guard(() => enter('/api/login'));
 $('#btnReg').onclick = guard(() => enter('/api/register'));
+['#lname', '#lpass'].forEach(q => $(q).onkeydown = e => { if (e.key === 'Enter') $('#btnLogin').click(); });
 
 async function boot() {
   if (!TOKEN) return logout();
   try { await refreshMe(); } catch { return; }
   $('#login').classList.add('hidden'); $('#app').classList.remove('hidden');
+  selectTab(VIEW);
   render();
 }
 async function refreshMe() {
   ME = await api('/api/me');
   $('#wInk').textContent = num(ME.ink); $('#wAsh').textContent = num(ME.ash);
+  const inc = ME.offers.filter(o => o.to === ME.name).length;
+  const mine = document.querySelector('.tabs [data-v=mine]');
+  mine.querySelector('.dot')?.remove();
+  if (inc) mine.insertAdjacentHTML('beforeend', `<span class="dot">${inc}</span>`);
 }
 
-document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
-  if (b.dataset.v === 'capture') return openCapture();
-  VIEW = b.dataset.v;
-  document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
+function go(v) {
+  if (v === 'capture') return openCapture();
+  VIEW = v; localStorage.setItem('wh_view', v);
+  selectTab(v);
   window.scrollTo(0, 0);
   render();
-});
+}
+document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => go(b.dataset.v));
+VIEW = localStorage.getItem('wh_view') || 'market';
 
 let renderBusy = false, renderAgain = false;
 async function render() {
@@ -178,6 +274,7 @@ function bindView() {
     if (!confirm(`${num(b.dataset.p)} 잉크에 구매할까요?`)) return;
     await api('/api/buy', { listingId: b.dataset.buy }); toast('구매했습니다'); render();
   }));
+  v.querySelectorAll('[id^=bid-]').forEach(i => i.onkeydown = e => { if (e.key === 'Enter') v.querySelector(`[data-bid="${i.id.slice(4)}"]`).click(); });
   v.querySelectorAll('[data-unlist]').forEach(b => b.onclick = guard(async () => { await api('/api/unlist', { listingId: b.dataset.unlist }); render(); }));
   v.querySelectorAll('[data-bid]').forEach(b => b.onclick = guard(async () => {
     const amount = Number($('#bid-' + b.dataset.bid).value);
@@ -235,7 +332,7 @@ const openCard = guard(async id => {
   m.querySelectorAll('[data-hist]').forEach(b => b.onclick = () => openHistory(b.dataset.hist));
   m.querySelectorAll('[data-buy2]').forEach(b => b.onclick = guard(async () => {
     if (!confirm(`${num(b.dataset.p)} 잉크에 구매할까요?`)) return;
-    await api('/api/buy', { listingId: b.dataset.buy2 }); toast('구매했습니다'); m.remove(); render();
+    await api('/api/buy', { listingId: b.dataset.buy2 }); toast('구매했습니다'); closeModal(m); render();
   }));
 });
 const openHistory = guard(async id => {
@@ -251,7 +348,7 @@ const openUser = guard(async name => {
     <h2>보유 카드</h2><div class="grid">${d.copies.map(c => cardHTML(c.card, c)).join('') || '<div class="muted">없음</div>'}</div>
     <h2>창작한 카드</h2><div class="grid">${d.created.map(c => cardHTML(c)).join('') || '<div class="muted">없음</div>'}</div>`);
   m.querySelectorAll('.tcard').forEach(t => t.onclick = () => openCard(t.dataset.card));
-  const ot = m.querySelector('#offerTo'); if (ot) ot.onclick = () => { m.remove(); openOffer(d.name); };
+  const ot = m.querySelector('#offerTo'); if (ot) ot.onclick = () => { closeModal(m); openOffer(d.name); };
 });
 
 // ───────── 내 사본 행동 ─────────
@@ -264,7 +361,8 @@ function openMyCopy(copyId) {
     <div class="bigart" style="max-width:200px">${cardHTML(card, c)}</div>
     <div class="row"><button id="info">카드 정보</button><button id="hist">소유 계보</button></div>
     ${lockMsg}${c.locked ? '' : `
-    <h2>판매 등록</h2><div class="row"><input id="sp" type="number" inputmode="numeric" placeholder="가격 (잉크)" value="${card.lastPrice || ''}"><button class="gold" id="sell" style="flex:.5">등록</button></div>
+    <h2>판매 등록</h2><div class="row"><input id="sp" type="number" inputmode="numeric" placeholder="가격 (잉크)" value="${card.lastPrice || card.floor || ''}"><button class="gold" id="sell" style="flex:.5">등록</button></div>
+    <div class="chips">${card.lastPrice ? `<button class="sm" data-pset="${card.lastPrice}">최근가 ${num(card.lastPrice)}</button>` : ''}${card.floor ? `<button class="sm" data-pset="${Math.max(1, card.floor - 1)}">최저가보다 1 싸게</button>` : ''}<button class="sm" data-pmul="0.9">-10%</button><button class="sm" data-pmul="1.1">+10%</button><button class="sm" data-pmul="1.5">+50%</button></div>
     <h2>경매 출품</h2><div class="row"><input id="as" type="number" inputmode="numeric" placeholder="시작가"><input id="ab" type="number" inputmode="numeric" placeholder="즉시가(선택)"></div>
     <div class="row" style="margin-top:6px"><select id="am"><option value="10">10분</option><option value="60" selected>1시간</option><option value="360">6시간</option><option value="1440">24시간</option></select><button class="gold" id="auc">출품</button></div>
     <h2>소각</h2><p class="muted">이 사본은 영원히 사라지고 「${esc(card.name)}」의 현존 수가 줄어듭니다. 재 ${{ '유일': 100, '전설': 30, '희귀': 10, '일반': 3 }[card.rarity]}개를 얻습니다.</p>
@@ -272,14 +370,18 @@ function openMyCopy(copyId) {
   m.querySelector('#info').onclick = () => openCard(card.id);
   m.querySelector('#hist').onclick = () => openHistory(c.id);
   if (c.locked) return;
-  m.querySelector('#sell').onclick = guard(async () => { await api('/api/list', { copyId, price: Number(m.querySelector('#sp').value) }); toast('판매 등록했습니다'); m.remove(); render(); });
+  const sp = m.querySelector('#sp');
+  m.querySelectorAll('[data-pset]').forEach(b => b.onclick = () => { sp.value = b.dataset.pset; });
+  m.querySelectorAll('[data-pmul]').forEach(b => b.onclick = () => { sp.value = Math.max(1, Math.round((Number(sp.value) || card.lastPrice || 100) * Number(b.dataset.pmul))); });
+  sp.onkeydown = e => { if (e.key === 'Enter') m.querySelector('#sell').click(); };
+  m.querySelector('#sell').onclick = guard(async () => { await api('/api/list', { copyId, price: Number(m.querySelector('#sp').value) }); toast('판매 등록했습니다'); closeModal(m); render(); });
   m.querySelector('#auc').onclick = guard(async () => {
     await api('/api/auction', { copyId, start: Number(m.querySelector('#as').value), buyout: Number(m.querySelector('#ab').value) || 0, minutes: Number(m.querySelector('#am').value) });
-    toast('경매를 시작했습니다'); m.remove(); render();
+    toast('경매를 시작했습니다'); closeModal(m); render();
   });
   m.querySelector('#burn').onclick = guard(async () => {
     if (!confirm(`「${card.name}」 #${c.serial}을(를) 영원히 소각할까요? 되돌릴 수 없습니다.`)) return;
-    const r = await api('/api/burn', { copyId }); toast(`소각 완료 · 재 +${r.gain}`); m.remove(); render();
+    const r = await api('/api/burn', { copyId }); toast(`소각 완료 · 재 +${r.gain}`); closeModal(m); render();
   });
 }
 
@@ -302,7 +404,7 @@ const openOffer = guard(async (target = '') => {
     m.querySelector('#send').onclick = guard(async () => {
       const sel = id => [...m.querySelectorAll(`#${id} .tcard.sel`)].map(t => t.dataset.copy);
       await api('/api/offer', { to: u.name, give: sel('pg'), want: sel('pw'), giveInk: Number(m.querySelector('#gi').value) || 0, wantInk: Number(m.querySelector('#wi').value) || 0, note: m.querySelector('#on').value });
-      toast('교환 제안을 보냈습니다'); m.remove(); render();
+      toast('교환 제안을 보냈습니다'); closeModal(m); render();
     });
   });
   m.querySelector('#og').onclick = load;
@@ -310,50 +412,89 @@ const openOffer = guard(async (target = '') => {
 });
 
 // ───────── 촬영 · 보정 · 판정 · 등록 ─────────
-const OW = 360, OH = 504;
-function openCapture() {
+const OW = 540, OH = 756;
+const IS_TOUCH = matchMedia('(pointer: coarse)').matches;
+let CAP_MODE = localStorage.getItem('wh_capmode') || 'drawing';
+
+function openCapture(file) {
+  const webcam = !IS_TOUCH && navigator.mediaDevices && navigator.mediaDevices.getUserMedia;
   const m = modal(`<h3>원화 촬영</h3><div id="cs1">
-    <p>카드나 화면 속 그림을 정면에서, 밝은 곳에서, 그림이 꽉 차게 찍어 주세요.</p>
-    <div class="row"><button class="gold" id="cam">카메라로 찍기</button><button id="gal">사진 고르기</button></div>
+    <p>카드나 화면 속 그림을 정면에서, 그림이 꽉 차게 찍어 주세요. 그림자나 조명 반사는 자동으로 지워 드려요.</p>
+    <div class="row wrap">
+      ${IS_TOUCH ? '<button class="gold" id="cam">카메라로 찍기</button>' : ''}
+      ${webcam ? '<button class="gold" id="web">웹캠으로 찍기</button>' : ''}
+      <button id="gal">${IS_TOUCH ? '사진 고르기' : '이미지 파일 열기'}</button>
+    </div>
+    ${IS_TOUCH ? '' : '<div class="drop" id="drop">여기에 이미지를 끌어다 놓거나 <b>Ctrl+V</b>로 붙여 넣으세요<br><span class="muted">디지털 드로잉은 화면 캡처를 붙여 넣으면 가장 깨끗합니다</span></div>'}
     <input type="file" accept="image/*" capture="environment" id="fcam" class="hidden"><input type="file" accept="image/*" id="fgal" class="hidden">
     <p class="muted">같은 그림이 이미 등록돼 있으면 그 카드로 인식되고, 조금이라도 다르면 위조로 판정되어 등록되지 않습니다.</p></div>
-    <div id="cs2"></div>`);
-  m.querySelector('#cam').onclick = () => m.querySelector('#fcam').click();
+    <div id="cs2"></div>`, { wide: true, kind: 'capture' });
+  const cam = m.querySelector('#cam'); if (cam) cam.onclick = () => m.querySelector('#fcam').click();
+  const web = m.querySelector('#web'); if (web) web.onclick = () => openWebcam(m);
   m.querySelector('#gal').onclick = () => m.querySelector('#fgal').click();
-  const onFile = e => { const f = e.target.files[0]; if (f) loadPhoto(m, f); };
+  const onFile = e => { const f = e.target.files[0]; e.target.value = ''; if (f) loadPhoto(m, f); };
   m.querySelector('#fcam').onchange = onFile; m.querySelector('#fgal').onchange = onFile;
+  const drop = m.querySelector('#drop');
+  if (drop) drop.onclick = () => m.querySelector('#fgal').click();
+  if (file) loadPhoto(m, file);
+  return m;
+}
+function showStep1(m) { m.querySelector('#cs2').innerHTML = ''; m.querySelector('#cs1').classList.remove('hidden'); }
+
+async function openWebcam(m) {
+  const box = m.querySelector('#cs2');
+  m.querySelector('#cs1').classList.add('hidden');
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1920 }, height: { ideal: 1080 }, facingMode: 'environment' } }); }
+  catch { toast('웹캠을 열 수 없습니다. 브라우저의 카메라 권한을 확인해 주세요'); return showStep1(m); }
+  box.innerHTML = `<video autoplay playsinline muted style="width:100%;border-radius:10px;background:#000"></video>
+    <div class="row" style="margin-top:8px"><button class="gold" id="snap">찍기 <kbd>Space</kbd></button><button id="cancel">취소</button></div>`;
+  const v = box.querySelector('video'); v.srcObject = stream;
+  const stop = () => stream.getTracks().forEach(t => t.stop());
+  m.onclose = stop;
+  box.querySelector('#cancel').onclick = () => { stop(); showStep1(m); };
+  const snap = () => {
+    if (!v.videoWidth) return;
+    const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
+    c.getContext('2d').drawImage(v, 0, 0); stop(); m.onkey = null; fitSource(m, c);
+  };
+  box.querySelector('#snap').onclick = snap;
+  m.onkey = e => { if (e.code === 'Space') { e.preventDefault(); snap(); } };
 }
 
 function loadPhoto(m, file) {
+  if (!file.type || !file.type.startsWith('image/')) return toast('이미지 파일이 아닙니다');
   const img = new Image();
   img.onload = () => {
-    const k = Math.min(1, 1600 / Math.max(img.width, img.height));
-    const src = document.createElement('canvas');
-    src.width = Math.round(img.width * k); src.height = Math.round(img.height * k);
-    src.getContext('2d').drawImage(img, 0, 0, src.width, src.height);
-    URL.revokeObjectURL(img.src);
-    cornerEditor(m, src);
+    const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+    c.getContext('2d').drawImage(img, 0, 0); URL.revokeObjectURL(img.src); fitSource(m, c);
   };
   img.onerror = () => toast('사진을 열 수 없습니다');
   img.src = URL.createObjectURL(file);
 }
+function fitSource(m, c) {
+  const k = Math.min(1, 2000 / Math.max(c.width, c.height));
+  const src = document.createElement('canvas');
+  src.width = Math.round(c.width * k); src.height = Math.round(c.height * k);
+  src.getContext('2d').drawImage(c, 0, 0, src.width, src.height);
+  cornerEditor(m, src);
+}
 
-// 테두리 색과 다른 영역의 경계로 첫 모서리를 잡는다 (사용자가 다듬음)
+// 테두리 색과 다른 영역에서 x+y, x-y 극값으로 네 꼭짓점을 찾는다 (기울어진 카드도 OK)
 function guessCorners(src) {
-  const s = Math.min(1, 200 / Math.max(src.width, src.height));
+  const s = Math.min(1, 220 / Math.max(src.width, src.height));
   const w = Math.round(src.width * s), h = Math.round(src.height * s);
   const c = document.createElement('canvas'); c.width = w; c.height = h;
   const g = c.getContext('2d'); g.drawImage(src, 0, 0, w, h);
   const d = g.getImageData(0, 0, w, h).data;
   const lum = i => d[i] * .3 + d[i + 1] * .59 + d[i + 2] * .11;
   const border = [];
-  for (let x = 0; x < w; x++) { border.push(lum(x * 4), lum(((h - 1) * w + x) * 4)); }
-  for (let y = 0; y < h; y++) { border.push(lum(y * w * 4), lum((y * w + w - 1) * 4)); }
+  for (let x = 0; x < w; x++) border.push(lum(x * 4), lum(((h - 1) * w + x) * 4));
+  for (let y = 0; y < h; y++) border.push(lum(y * w * 4), lum((y * w + w - 1) * 4));
   border.sort((a, b) => a - b);
   const bg = border[border.length >> 1];
   const mask = new Uint8Array(w * h);
   for (let i = 0; i < w * h; i++) mask[i] = Math.abs(lum(i * 4) - bg) > 40 ? 1 : 0;
-  // 기울어진 카드도 잡도록 x+y, x-y 극값으로 네 꼭짓점을 찾는다
   let tl = null, tr = null, br = null, bl = null, n = 0;
   for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
     const i = y * w + x;
@@ -366,8 +507,8 @@ function guessCorners(src) {
   }
   let quad = [tl, tr, br, bl];
   const ok = n > w * h * 0.05 && tl && Math.hypot(br[0] - tl[0], br[1] - tl[1]) > Math.hypot(w, h) * 0.3;
-  if (!ok) quad = [[w * .08, h * .08], [w * .92, h * .08], [w * .92, h * .92], [w * .08, h * .92]];
-  // 가로로 긴 사각형이면 카드가 옆으로 누운 것으로 보고 위쪽을 긴 변의 왼쪽으로 돌린다
+  // 그림이 사진 전체를 채우면(화면 캡처 등) 가장자리를 그대로 쓴다
+  if (!ok) quad = n > w * h * 0.6 ? [[0, 0], [w, 0], [w, h], [0, h]] : [[w * .08, h * .08], [w * .92, h * .08], [w * .92, h * .92], [w * .08, h * .92]];
   const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
   if (ok && dist(quad[0], quad[1]) > dist(quad[1], quad[2]) * 1.15) quad = [quad[3], quad[0], quad[1], quad[2]];
   return quad.map(([x, y]) => [x / s, y / s]);
@@ -376,54 +517,72 @@ function guessCorners(src) {
 function cornerEditor(m, src) {
   const box = m.querySelector('#cs2');
   m.querySelector('#cs1').classList.add('hidden');
-  box.innerHTML = `<p>네 모서리 점을 <b>그림(카드)의 모서리</b>에 정확히 맞춰 주세요. 위쪽 두 점이 그림의 위쪽입니다.</p>
+  box.innerHTML = `<p>네 점을 <b>그림(카드)의 모서리</b>에 맞춰 주세요. 노란 두 점이 그림의 위쪽입니다.</p>
     <canvas id="ed"></canvas>
-    <div class="row" style="margin-top:8px"><button id="rot">↻ 위아래 방향 돌리기</button><button id="redo">다시 찍기</button></div>
-    <button class="gold" id="warp" style="width:100%;margin-top:8px">보정하고 판정하기</button>`;
+    ${IS_TOUCH ? '' : '<p class="muted keys">점을 클릭해 고르고 <kbd>←↑→↓</kbd> 1px, <kbd>Shift</kbd>+방향키 10px, <kbd>Tab</kbd> 다음 점, <kbd>R</kbd> 방향 돌리기, <kbd>F</kbd> 전체 선택, <kbd>Enter</kbd> 다음</p>'}
+    <div class="row wrap" style="margin-top:8px"><button id="rot">↻ 방향 돌리기</button><button id="full">사진 전체</button><button id="redo">다시 찍기</button></div>
+    <button class="gold" id="next" style="width:100%;margin-top:8px">다음: 2D 변환 미리보기</button>`;
   const cv = box.querySelector('#ed'), g = cv.getContext('2d');
-  const maxW = Math.min(box.clientWidth || 340, 520);
-  const k = Math.min(maxW / src.width, (window.innerHeight * 0.55) / src.height);
+  const maxW = Math.min(box.clientWidth || 340, 760);
+  const k = Math.min(maxW / src.width, (window.innerHeight * (IS_TOUCH ? 0.55 : 0.62)) / src.height);
   cv.width = Math.round(src.width * k); cv.height = Math.round(src.height * k);
-  let pts = guessCorners(src), drag = -1, finger = null;
+  let pts = guessCorners(src), drag = -1, sel = 0, finger = null;
   const draw = () => {
     g.drawImage(src, 0, 0, cv.width, cv.height);
-    g.fillStyle = 'rgba(0,0,0,.35)'; g.fillRect(0, 0, cv.width, cv.height);
+    g.fillStyle = 'rgba(0,0,0,.45)'; g.fillRect(0, 0, cv.width, cv.height);
     g.save(); g.beginPath(); pts.forEach(([x, y], i) => i ? g.lineTo(x * k, y * k) : g.moveTo(x * k, y * k)); g.closePath(); g.clip();
     g.drawImage(src, 0, 0, cv.width, cv.height); g.restore();
     g.strokeStyle = '#d9a752'; g.lineWidth = 2; g.beginPath();
     pts.forEach(([x, y], i) => i ? g.lineTo(x * k, y * k) : g.moveTo(x * k, y * k)); g.closePath(); g.stroke();
     pts.forEach(([x, y], i) => {
-      g.beginPath(); g.arc(x * k, y * k, 11, 0, 7); g.fillStyle = i < 2 ? 'rgba(217,167,82,.85)' : 'rgba(255,255,255,.75)'; g.fill();
-      g.fillStyle = '#1b140c'; g.font = 'bold 11px sans-serif'; g.textAlign = 'center'; g.fillText(['↖', '↗', '↘', '↙'][i], x * k, y * k + 4);
+      g.beginPath(); g.arc(x * k, y * k, IS_TOUCH ? 13 : 9, 0, 7);
+      g.fillStyle = i < 2 ? 'rgba(217,167,82,.9)' : 'rgba(255,255,255,.8)'; g.fill();
+      if (i === sel && !IS_TOUCH) { g.strokeStyle = '#ff5a4a'; g.lineWidth = 2.5; g.stroke(); }
     });
-    if (drag >= 0 && finger) { // 확대경
-      const [px, py] = pts[drag], L = 120, R = 36 / k;
-      const lx = finger[0] < cv.width / 2 ? cv.width - L - 8 : 8;
-      g.save(); g.beginPath(); g.rect(lx, 8, L, L); g.clip();
-      g.drawImage(src, px - R, py - R, R * 2, R * 2, lx, 8, L, L);
-      g.strokeStyle = '#ff5a4a'; g.beginPath(); g.moveTo(lx + L / 2, 8); g.lineTo(lx + L / 2, 8 + L); g.moveTo(lx, 8 + L / 2); g.lineTo(lx + L, 8 + L / 2); g.stroke();
-      g.restore(); g.strokeStyle = '#fff'; g.strokeRect(lx, 8, L, L);
+    const show = drag >= 0 ? drag : (!IS_TOUCH ? sel : -1);
+    if (show >= 0) { // 확대경
+      const [px, py] = pts[show], Lz = IS_TOUCH ? 120 : 140, R = (IS_TOUCH ? 36 : 28) / k;
+      const fx = finger ? finger[0] : px * k;
+      const lx = fx < cv.width / 2 ? cv.width - Lz - 8 : 8;
+      g.save(); g.beginPath(); g.rect(lx, 8, Lz, Lz); g.clip();
+      g.drawImage(src, px - R, py - R, R * 2, R * 2, lx, 8, Lz, Lz);
+      g.strokeStyle = '#ff5a4a'; g.lineWidth = 1; g.beginPath(); g.moveTo(lx + Lz / 2, 8); g.lineTo(lx + Lz / 2, 8 + Lz); g.moveTo(lx, 8 + Lz / 2); g.lineTo(lx + Lz, 8 + Lz / 2); g.stroke();
+      g.restore(); g.strokeStyle = '#fff'; g.strokeRect(lx, 8, Lz, Lz);
     }
   };
   const pos = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * cv.width / r.width, (e.clientY - r.top) * cv.height / r.height]; };
+  const clampPt = (x, y) => [Math.max(0, Math.min(src.width, x)), Math.max(0, Math.min(src.height, y))];
+  let offset = [0, 0];
   cv.onpointerdown = e => {
     const [x, y] = pos(e);
     let best = -1, bd = 1e9;
     pts.forEach(([px, py], i) => { const dd = Math.hypot(px * k - x, py * k - y); if (dd < bd) { bd = dd; best = i; } });
-    if (bd < 60) { drag = best; finger = [x, y]; cv.setPointerCapture(e.pointerId); draw(); }
+    if (bd < (IS_TOUCH ? 60 : 40)) {
+      drag = sel = best; finger = [x, y];
+      offset = [pts[best][0] - x / k, pts[best][1] - y / k]; // 손가락에 가려지지 않게 잡은 위치 차이 유지
+      cv.setPointerCapture(e.pointerId); draw();
+    }
   };
   cv.onpointermove = e => {
-    if (drag < 0) return;
+    if (drag < 0) { if (!IS_TOUCH) { const [x, y] = pos(e); cv.style.cursor = pts.some(([px, py]) => Math.hypot(px * k - x, py * k - y) < 40) ? 'grab' : 'default'; } return; }
     const [x, y] = pos(e); finger = [x, y];
-    pts[drag] = [Math.max(0, Math.min(src.width, x / k)), Math.max(0, Math.min(src.height, y / k))]; draw();
+    pts[drag] = clampPt(x / k + offset[0], y / k + offset[1]); draw();
   };
   cv.onpointerup = cv.onpointercancel = () => { drag = -1; finger = null; draw(); };
-  box.querySelector('#rot').onclick = () => { pts = [pts[2], pts[3], pts[0], pts[1]]; draw(); };
-  box.querySelector('#redo').onclick = () => { box.innerHTML = ''; m.querySelector('#cs1').classList.remove('hidden'); };
-  box.querySelector('#warp').onclick = () => {
-    const out = warp(src, pts);
-    illustrate(out);
-    judge(m, out);
+  const rotate = () => { pts = [pts[3], pts[0], pts[1], pts[2]]; draw(); };
+  const full = () => { pts = [[0, 0], [src.width, 0], [src.width, src.height], [0, src.height]]; draw(); };
+  box.querySelector('#rot').onclick = rotate;
+  box.querySelector('#full').onclick = full;
+  box.querySelector('#redo').onclick = () => { m.onkey = null; showStep1(m); };
+  const next = () => { m.onkey = null; previewStep(m, src, pts.map(p => p.slice())); };
+  box.querySelector('#next').onclick = next;
+  m.onkey = e => {
+    const step = e.shiftKey ? 10 : 1, mv = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+    if (mv) { e.preventDefault(); pts[sel] = clampPt(pts[sel][0] + mv[0] / k * (k < 1 ? k : 1), pts[sel][1] + mv[1] / k * (k < 1 ? k : 1)); draw(); }
+    else if (e.key === 'Tab') { e.preventDefault(); sel = (sel + (e.shiftKey ? 3 : 1)) % 4; draw(); }
+    else if (e.key === 'r' || e.key === 'R') rotate();
+    else if (e.key === 'f' || e.key === 'F') full();
+    else if (e.key === 'Enter') { e.preventDefault(); next(); }
   };
   draw();
 }
@@ -461,25 +620,52 @@ function warp(src, pts) {
   og.putImageData(od, 0, 0);
   return out;
 }
-// 사진 → 평면 일러스트: 색 범위 펴기(화이트밸런스), 종이 하얗게, 채도 살짝
-function illustrate(cv) {
-  const g = cv.getContext('2d'), id = g.getImageData(0, 0, OW, OH), d = id.data, n = OW * OH;
-  // 종이(가장 밝은 30%의 평균색)를 흰색으로 맞추는 화이트밸런스
-  const L = new Float32Array(n);
-  for (let i = 0; i < n; i++) L[i] = .3 * d[i * 4] + .59 * d[i * 4 + 1] + .11 * d[i * 4 + 2];
-  const sorted = Float32Array.from(L).sort();
-  const t70 = sorted[Math.floor(n * .7)], lo = sorted[Math.floor(n * .01)];
-  const paper = [0, 0, 0]; let pc = 0;
-  for (let i = 0; i < n; i++) if (L[i] >= t70) { paper[0] += d[i * 4]; paper[1] += d[i * 4 + 1]; paper[2] += d[i * 4 + 2]; pc++; }
-  const hi = paper.map(v => Math.max(lo + 30, v / pc));
-  for (let i = 0; i < n * 4; i += 4) {
-    let r = (d[i] - lo) * 250 / (hi[0] - lo), gg = (d[i + 1] - lo) * 250 / (hi[1] - lo), b = (d[i + 2] - lo) * 250 / (hi[2] - lo);
-    const l = .3 * r + .59 * gg + .11 * b;
-    r = l + (r - l) * 1.15; gg = l + (gg - l) * 1.15; b = l + (b - l) * 1.15;
-    if (r > 236 && gg > 236 && b > 236) r = gg = b = 255;
-    d[i] = r; d[i + 1] = gg; d[i + 2] = b;
-  }
-  g.putImageData(id, 0, 0);
+
+// 2D 변환 미리보기: 그림 모드(그림자·반사 제거) / 실사 모드, 누르고 있으면 원본 비교
+function previewStep(m, src, pts) {
+  const box = m.querySelector('#cs2');
+  const raw = warp(src, pts);
+  const rawData = raw.getContext('2d').getImageData(0, 0, OW, OH);
+  const out = document.createElement('canvas'); out.width = OW; out.height = OH;
+  const og = out.getContext('2d');
+  box.innerHTML = `<div class="seg" id="modeSeg">
+      <button data-mode="drawing">그림·손그림<br><small>그림자·반사 제거</small></button>
+      <button data-mode="photo">실사 사진<br><small>색만 보정</small></button></div>
+    <div class="preview"><canvas id="pv"></canvas><div class="hold" id="hold">${IS_TOUCH ? '누르고 있으면 원본' : '누르고 있으면 원본 (<kbd>Space</kbd>)'}</div></div>
+    <p class="muted" id="pvMsg"></p>
+    <div class="row"><button id="back">모서리 다시</button><button class="gold" id="judge">판정하기</button></div>`;
+  const pv = box.querySelector('#pv'); pv.width = OW; pv.height = OH;
+  const pg = pv.getContext('2d');
+  const run = () => {
+    box.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('on', b.dataset.mode === CAP_MODE));
+    const img = new ImageData(new Uint8ClampedArray(rawData.data), OW, OH);
+    let msg = '';
+    if (CAP_MODE === 'drawing') {
+      const r = Illust.cleanDrawing(img);
+      if (!r.ok) { Illust.cleanPhoto(img); msg = r.reason; }
+      else msg = r.glare ? '그림자와 빛 반사를 지웠습니다. 반사광이 그림을 완전히 가렸던 곳은 되살릴 수 없으니, 이상하면 각도를 바꿔 다시 찍어 주세요.' : '그림자와 조명 얼룩을 지웠습니다.';
+    } else { Illust.cleanPhoto(img); msg = '사진의 색과 밝기만 맞췄습니다.'; }
+    og.putImageData(img, 0, 0);
+    pg.drawImage(out, 0, 0);
+    box.querySelector('#pvMsg').textContent = msg;
+  };
+  box.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { CAP_MODE = b.dataset.mode; localStorage.setItem('wh_capmode', CAP_MODE); setTimeout(run, 10); });
+  const hold = box.querySelector('#hold');
+  const showRaw = on => pg.drawImage(on ? raw : out, 0, 0);
+  [pv, hold].forEach(el => {
+    el.onpointerdown = e => { e.preventDefault(); showRaw(true); };
+    el.onpointerup = el.onpointerleave = el.onpointercancel = () => showRaw(false);
+  });
+  box.querySelector('#back').onclick = () => { m.onkey = null; cornerEditor(m, src); };
+  const go = () => { m.onkey = null; m.onkeyup = null; judge(m, out); };
+  box.querySelector('#judge').onclick = go;
+  m.onkey = e => {
+    if (e.code === 'Space') { e.preventDefault(); showRaw(true); }
+    else if (e.key === 'Enter') { e.preventDefault(); go(); }
+    else if (e.key === '1' || e.key === '2') { CAP_MODE = e.key === '1' ? 'drawing' : 'photo'; localStorage.setItem('wh_capmode', CAP_MODE); run(); }
+  };
+  m.onkeyup = e => { if (e.code === 'Space') showRaw(false); };
+  run();
 }
 
 async function judge(m, cv) {
@@ -506,7 +692,7 @@ async function judge(m, cv) {
     const cl = box.querySelector('#claim');
     if (cl) cl.onclick = guard(async () => {
       const j = await api('/api/claim', { scanId: r.scanId, code: (box.querySelector('#seal') || {}).value });
-      toast(`「${j.copy.card.name}」 #${j.copy.serial} 발굴!`); m.remove(); VIEW = 'mine'; selectTab('mine'); render();
+      toast(`「${j.copy.card.name}」 #${j.copy.serial} 발굴!`); closeModal(m); go('mine');
     });
   } else {
     res.className = 'result new';
@@ -532,10 +718,10 @@ async function judge(m, cv) {
         ${j.codes.length ? `<h2>봉인 코드 ${j.codes.length}개</h2><p class="muted">실물 카드마다 뒷면에 하나씩 적어 주세요. 카드 정보 화면에서 언제든 다시 볼 수 있습니다.</p><div class="codes">${j.codes.map(c => `<span>${c}</span>`).join('')}</div><button id="copyCodes">코드 모두 복사</button>` : ''}
         <button class="gold" id="done" style="width:100%;margin-top:10px">확인</button>`;
       const cc = box.querySelector('#copyCodes'); if (cc) cc.onclick = () => navigator.clipboard.writeText(j.codes.join('\n')).then(() => toast('복사했습니다'));
-      box.querySelector('#done').onclick = () => { m.remove(); VIEW = 'mine'; selectTab('mine'); render(); };
+      box.querySelector('#done').onclick = () => { closeModal(m); go('mine'); };
     });
   }
-  const ag = box.querySelector('#again'); if (ag) ag.onclick = () => { box.innerHTML = ''; m.querySelector('#cs1').classList.remove('hidden'); };
+  const ag = box.querySelector('#again'); if (ag) ag.onclick = () => showStep1(m);
 }
 function selectTab(v) { document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x.dataset.v === v)); }
 
@@ -545,5 +731,57 @@ let rt = null;
 socket.on('refresh', () => { if (!ME) return; clearTimeout(rt); rt = setTimeout(render, 400); });
 socket.on('news', n => { if (ME && ['record', 'discover', 'last', 'extinct', 'new'].includes(n.type)) toast(n.text); });
 socket.on('offer', o => { if (ME && o.to === ME.name) toast(`${o.from} 님이 교환을 제안했습니다`); });
+
+socket.on('reload', () => location.reload());
+
+// ───────── 키보드 (PC) ─────────
+const typing = () => /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '');
+document.addEventListener('keydown', e => {
+  const top = MODALS[MODALS.length - 1];
+  if (e.key === 'Escape' && top) { e.preventDefault(); closeModal(top); return; }
+  if (top && top.onkey && !typing()) { top.onkey(e); return; }
+  if (top || typing() || e.ctrlKey || e.metaKey || e.altKey || $('#app').classList.contains('hidden')) return;
+  const tabs = { '1': 'market', '2': 'cards', '3': 'mine', '4': 'news' };
+  if (tabs[e.key]) go(tabs[e.key]);
+  else if (e.key === 'c' || e.key === 'C') openCapture();
+  else if (e.key === '/') { e.preventDefault(); if (VIEW !== 'cards') { go('cards'); setTimeout(() => $('#cq')?.focus(), 400); } else $('#cq')?.focus(); }
+  else if (e.key === '?') showKeys();
+});
+document.addEventListener('keyup', e => { const top = MODALS[MODALS.length - 1]; if (top && top.onkeyup) top.onkeyup(e); });
+function showKeys() {
+  modal(`<h3>단축키</h3><div class="keylist">
+    <div><kbd>1</kbd>~<kbd>4</kbd><span>거래소 · 도감 · 내 카드 · 소식</span></div>
+    <div><kbd>C</kbd><span>원화 촬영 / 이미지 열기</span></div>
+    <div><kbd>Ctrl</kbd>+<kbd>V</kbd><span>복사한 그림 바로 등록 (화면 캡처 등)</span></div>
+    <div><kbd>/</kbd><span>카드 검색</span></div>
+    <div><kbd>Esc</kbd><span>창 닫기</span></div>
+    <div><kbd>←↑→↓</kbd><span>모서리 1px 이동 (<kbd>Shift</kbd> 10px)</span></div>
+    <div><kbd>Tab</kbd><span>다음 모서리</span></div>
+    <div><kbd>Space</kbd><span>미리보기에서 원본 비교</span></div>
+    <div><kbd>Enter</kbd><span>다음 단계 / 판정</span></div></div>`);
+}
+$('#keysBtn').onclick = showKeys;
+
+// ───────── 이미지 끌어놓기 · 붙여넣기 ─────────
+function captureFile(file) {
+  if (!ME) return;
+  const top = MODALS[MODALS.length - 1];
+  if (top && top.querySelector('#cs1') && !top.querySelector('#cs1').classList.contains('hidden')) loadPhoto(top, file);
+  else { closeAll(); setTimeout(() => openCapture(file), 50); }
+}
+window.addEventListener('paste', e => {
+  if (typing()) return;
+  const item = [...(e.clipboardData?.items || [])].find(i => i.type.startsWith('image/'));
+  if (item) { e.preventDefault(); captureFile(item.getAsFile()); }
+});
+let dragN = 0;
+window.addEventListener('dragenter', e => { if ([...e.dataTransfer.types].includes('Files')) { dragN++; document.body.classList.add('dragging'); } });
+window.addEventListener('dragleave', () => { if (--dragN <= 0) { dragN = 0; document.body.classList.remove('dragging'); } });
+window.addEventListener('dragover', e => e.preventDefault());
+window.addEventListener('drop', e => {
+  e.preventDefault(); dragN = 0; document.body.classList.remove('dragging');
+  const f = [...e.dataTransfer.files].find(f => f.type.startsWith('image/'));
+  if (f) captureFile(f);
+});
 
 boot();

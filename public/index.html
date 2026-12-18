@@ -20,7 +20,7 @@
 <div id="app" class="hidden">
   <header class="top">
     <div class="brand">원화 거래소</div>
-    <div class="wallet"><span id="wInk">0</span> 잉크 · <span id="wAsh">0</span> 재</div>
+    <div class="wallet"><span id="wInk">0</span> 잉크 · <span id="wAsh">0</span> 재 <button id="keysBtn" class="sm pc-only" title="단축키 (?)">⌨ 단축키</button></div>
   </header>
   <main id="view"></main>
   <nav class="tabs">
@@ -34,7 +34,9 @@
 
 <div id="modals"></div>
 <div id="toast"></div>
+<div class="dropcover">여기에 놓으면 원화 촬영으로 열립니다</div>
 <script src="/socket.io/socket.io.js"></script>
+<script src="/illust.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>
