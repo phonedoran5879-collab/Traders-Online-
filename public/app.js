@@ -19,6 +19,13 @@ async function api(path, body) {
   if (body && navigator.vibrate) navigator.vibrate(12);
   return j;
 }
+let ADMIN = localStorage.getItem('wh_admin') || '';
+async function adminApi(path, body) {
+  const r = await fetch(path, { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', 'x-admin': ADMIN }, body: body ? JSON.stringify(body) : undefined });
+  const j = await r.json().catch(() => ({ error: '서버 응답을 읽지 못했습니다' }));
+  if (!r.ok) throw new Error(j.error || '오류');
+  return j;
+}
 function toast(msg) {
   const d = document.createElement('div'); d.textContent = msg;
   $('#toast').prepend(d); setTimeout(() => d.remove(), 4000);
@@ -37,9 +44,9 @@ function left(end) {
 function cardHTML(card, copy, extra = '') {
   const badge = copy && copy.last ? '최후의 1장' : copy && copy.tag ? copy.tag : card.alive === 0 ? '사라짐' : '';
   const lock = copy && copy.locked ? { L: '판매 중', A: '경매 중', O: '교환 대기' }[copy.locked] : '';
-  const ha = Holo.holoAttrs(card);
-  return `<div class="tcard ${RC[card.rarity]} ${ha.cls} ${extra}" style="${ha.style}" data-card="${card.id}" ${copy ? `data-copy="${copy.id}"` : ''}>
-    ${ha.type === 'frame' ? Holo.layers('frame') : ''}<div class="art"><img loading="lazy" src="/img/${card.id}" alt="" draggable="false">${ha.type !== 'frame' ? Holo.layers(ha.type) : ''}</div>
+  const ha = Holo.holoParts(card);
+  return `<div class="tcard ${RC[card.rarity]} ${ha.cls} ${extra}" data-card="${card.id}" ${copy ? `data-copy="${copy.id}"` : ''}>
+    ${ha.outer}<div class="art"><img loading="lazy" src="/img/${card.id}" alt="" draggable="false">${ha.inner}</div>
     <div class="meta"><b>${esc(card.name)}</b><span>${copy ? `#${copy.serial}/${card.supply}` : `${card.alive}/${card.supply}`}</span></div>
     ${badge ? `<div class="badge">${badge}</div>` : ''}${lock ? `<div class="lock">${lock}</div>` : ''}</div>`;
 }
@@ -246,7 +253,8 @@ async function viewMine() {
     <div class="panel">${m.titleShop.map(t => `<div class="row" style="margin:4px 0"><span>${t.name}</span><span class="muted" style="flex:.6">${m.titles.includes(t.id) ? '보유' : t.cost + ' 재'}</span>
       <button class="sm" data-title="${t.id}" ${m.title === t.name ? 'disabled' : ''}>${m.titles.includes(t.id) ? (m.title === t.name ? '장착 중' : '장착') : '구매'}</button></div>`).join('')}
       ${m.title ? '<button class="sm" data-title="" style="margin-top:6px">칭호 해제</button>' : ''}<p class="muted">카드를 소각하면 등급에 따라 재를 얻습니다 (유일 100 · 전설 30 · 희귀 10 · 일반 3).</p></div>
-    <button class="sm" id="logout" style="margin-top:16px">로그아웃</button>`;
+    <div class="row" style="margin-top:16px"><button class="sm" id="logout">로그아웃</button><button class="sm ${ADMIN ? 'red' : ''}" id="adminBtn">${ADMIN ? '관리자 모드 끄기' : '관리자 모드'}</button></div>
+    ${ADMIN ? '<p class="muted">관리자 모드: 카드 정보 화면 맨 아래에 삭제 버튼이 보입니다. 백업·복원은 <a class="u" href="/admin.html" target="_blank">관리 페이지</a>에서.</p>' : ''}`;
 }
 
 // ───────── 소식 ─────────
@@ -303,6 +311,13 @@ function bindView() {
   const no = $('#newOffer'); if (no) no.onclick = () => openOffer();
   const mg = $('#myGallery'); if (mg) mg.onclick = () => openUser(ME.name);
   const lo = $('#logout'); if (lo) lo.onclick = logout;
+  const ab = $('#adminBtn'); if (ab) ab.onclick = guard(async () => {
+    if (ADMIN) { ADMIN = ''; localStorage.removeItem('wh_admin'); toast('관리자 모드를 껐습니다'); return render(); }
+    const k = prompt('관리자 키 (서버 환경 변수 ADMIN_KEY)'); if (!k) return;
+    ADMIN = k;
+    try { await adminApi('/api/admin/status'); } catch (e) { ADMIN = ''; throw e; }
+    localStorage.setItem('wh_admin', k); toast('관리자 모드를 켰습니다'); render();
+  });
 }
 setInterval(() => document.querySelectorAll('[data-end]').forEach(s => { s.textContent = left(+s.dataset.end); }), 1000);
 
@@ -359,8 +374,16 @@ const openCard = guard(async id => {
     ${d.auctions.length ? `<h2>경매 중</h2>${d.auctions.map(a => `<div class="muted">#${a.copy.serial} · 현재 ${num(a.topBid || a.start)} · <span data-end="${a.end}">${left(a.end)}</span> 남음 (거래소 탭에서 입찰)</div>`).join('')}` : ''}
     ${d.seals ? `<h2>봉인 코드 (창작자만 보임)</h2><p class="muted">실물 카드 뒷면에 하나씩 적어 주세요. 촬영 + 코드가 맞아야 발굴됩니다.</p><div class="codes">${d.seals.map(s => `<span class="${s.usedBy ? 'used' : ''}" title="${esc(s.usedBy || '')}">${s.code}</span>`).join('')}</div>` : ''}
     <h2>사본 ${d.copies.length}장</h2>
-    ${d.copies.map(x => `<div class="row" style="margin:5px 0;font-size:14px"><span style="flex:.4">#${x.serial}</span><span>${x.burned ? '<span class="muted">소각됨</span>' : `<a class="u" data-user="${esc(x.owner)}">${esc(x.owner)}</a>`}</span><span class="muted">${x.last ? '최후의 1장' : x.tag}</span><button class="sm" data-hist="${x.id}">이력</button></div>`).join('')}`);
+    ${d.copies.map(x => `<div class="row" style="margin:5px 0;font-size:14px"><span style="flex:.4">#${x.serial}</span><span>${x.burned ? '<span class="muted">소각됨</span>' : `<a class="u" data-user="${esc(x.owner)}">${esc(x.owner)}</a>`}</span><span class="muted">${x.last ? '최후의 1장' : x.tag}</span><button class="sm" data-hist="${x.id}">이력</button></div>`).join('')}
+    ${ADMIN ? `<div class="panel" style="margin-top:18px;border-color:var(--red)"><b>관리자</b><p class="muted">이 카드와 모든 사본(${d.copies.length}장)이 서버에서 사라집니다. 판매·경매·교환은 취소되고 묶인 잉크는 돌려줍니다. 삭제 직전 상태는 자동 백업됩니다.</p><button class="red" id="adminDel" style="width:100%">카드 삭제</button></div>` : ''}`);
   mountC3(m, c, null, 250);
+  const del = m.querySelector('#adminDel');
+  if (del) del.onclick = guard(async () => {
+    if (!confirm(`「${c.name}」 카드를 서버에서 완전히 지울까요?\n사본 ${d.copies.length}장이 모두 사라집니다.`)) return;
+    if (prompt(`확인을 위해 카드 이름을 그대로 입력하세요: ${c.name}`) !== c.name) return toast('이름이 달라서 취소했습니다');
+    const r = await adminApi('/api/admin/card/delete', { id: c.id });
+    toast(`삭제했습니다 (사본 ${r.copies}장 회수)`); closeModal(m); render();
+  });
   m.querySelectorAll('[data-user]').forEach(a => a.onclick = () => openUser(a.dataset.user));
   m.querySelectorAll('[data-hist]').forEach(b => b.onclick = () => openHistory(b.dataset.hist));
   m.querySelectorAll('[data-buy2]').forEach(b => b.onclick = guard(async () => {
@@ -702,7 +725,11 @@ function previewStep(m, src, pts) {
   run();
 }
 
-const HOLO_TYPES = [['none', '없음'], ['foil', '포일'], ['rainbow', '레인보우'], ['sparkle', '반짝이'], ['cosmos', '코스모스'], ['gold', '골드'], ['frame', '테두리']];
+const HOLO_TYPES = [['none', '없음'], ['foil', '포일'], ['rainbow', '레인보우'], ['sparkle', '반짝이'], ['cosmos', '코스모스'], ['gold', '골드'],
+  ['silver', '실버'], ['rosegold', '로즈골드'], ['prism', '프리즘'], ['aurora', '오로라'], ['radiant', '방사광'], ['ripple', '파문'],
+  ['wave', '물결'], ['scan', '스캔라인'], ['checker', '다이아'], ['hexa', '벌집'], ['shatter', '깨진 유리'], ['starlight', '별빛'],
+  ['confetti', '색종이'], ['fire', '불꽃'], ['ice', '얼음'], ['neon', '네온'], ['pearl', '진주'], ['frame', '테두리']];
+const holoName = k => (HOLO_TYPES.find(x => x[0] === k) || [, k])[1];
 function makePattern(img, invert, fit) {
   const iw = img.naturalWidth, ih = img.naturalHeight;
   let w, h;
@@ -763,16 +790,18 @@ async function judge(m, cv) {
       <label>발행 방식</label><select id="cm"><option value="creator">창작자 보유 — 전량을 내가 받아 팔거나 나눠 줌</option><option value="field">현장 발굴 — 나는 #1만, 실물을 찍은 사람이 1장씩 받음</option></select>
       <div id="fieldOpts" class="hidden"><div class="chk"><input type="checkbox" id="cseal"><span>봉인 코드 사용 (실물 뒷면 코드까지 맞아야 발굴, 복제 방지)</span></div>
       <label>실물 위치 힌트 (선택)</label><input id="ch" maxlength="120" placeholder="예: 시청역 근처 카페 책장 어딘가"></div>
-      <h2>홀로 효과</h2>
+      <h2>홀로 효과 <span class="muted" style="font-weight:400">최대 2개 겹치기</span></h2>
+      <div class="seg" id="layerSeg"><button data-layer="0" class="on">홀로 1 <small id="ln0">없음</small></button><button data-layer="1">홀로 2 <small id="ln1">없음</small></button></div>
       <div class="holopick">${HOLO_TYPES.map(([k, n]) => `<button data-holo="${k}" class="${k === 'none' ? 'on' : ''}"><i class="sw-${k}"></i>${n}</button>`).join('')}</div>
+      <label>이 홀로의 세기 <b id="hiv">80</b>%</label><input type="range" id="hi" min="20" max="100" value="80">
       <div id="holoOpts" class="hidden">
-        <label>세기 <b id="hiv">80</b>%</label><input type="range" id="hi" min="20" max="100" value="80">
         <label>홀로 모양 (선택)</label>
         <p class="muted" style="margin:0">흑백 그림을 올리면 <b>밝은 부분에만</b> 홀로가 생겨요. 별·무늬·글자·로고 무엇이든 됩니다. 배경이 투명한 PNG는 그려진 부분에 생겨요.</p>
         <div class="patbox"><img id="patImg" class="hidden" alt=""><button id="patUp">모양 이미지 올리기</button><button id="patDel" class="hidden">빼기</button></div>
         <input type="file" accept="image/*" id="patFile" class="hidden">
         <div id="patOpts" class="hidden">
           <div class="chk"><input type="checkbox" id="patInv"><span>반전 (어두운 부분에 홀로)</span></div>
+          <label>모양을 입힐 홀로</label><div class="seg" id="patToSeg"><button data-pt="0" class="on">홀로 1</button><button data-pt="1">홀로 2</button><button data-pt="2">둘 다</button></div>
           <div class="seg"><button data-fit="stretch" class="on">카드에 맞춰 늘이기</button><button data-fit="tile">무늬처럼 반복</button></div>
           <div id="tileOpt" class="hidden"><label>무늬 크기 <b id="tsv">30</b>%</label><input type="range" id="ts" min="8" max="100" value="30"></div>
         </div>
@@ -781,29 +810,48 @@ async function judge(m, cv) {
       <p class="muted" style="text-align:center">${IS_TOUCH ? '끌어서 돌려 보세요' : '끌거나 마우스를 올려 보세요'}</p>
       <p class="muted">등록 후에는 수량·발행 방식·홀로를 바꿀 수 없고, 이 그림과 비슷한 그림은 누구도 새로 등록할 수 없습니다.</p>
       <button class="gold" id="create" style="width:100%">원화 등록하기</button>${again}`);
-    const H = { type: 'none', i: 0.8, fit: 'stretch', tile: 30, src: null, inv: false, pat: null };
+    const H = { layers: [{ type: 'none', i: 0.8 }, { type: 'none', i: 0.8 }], cur: 0, patTo: 0, fit: 'stretch', tile: 30, src: null, inv: false, pat: null };
     let prev = null;
     const supplyNow = () => Math.max(1, Number(box.querySelector('#cq2').value) || 1);
     const rarityOf = n => n === 1 ? '유일' : n <= 10 ? '전설' : n <= 100 ? '희귀' : '일반';
+    // 고른 층만 남기고, 모양 적용 대상을 남은 층 번호로 맞춘다
+    const holoSpec = () => {
+      const keep = [0, 1].filter(k => H.layers[k].type !== 'none');
+      const layers = keep.map(k => ({ ...H.layers[k] }));
+      let patTo = H.patTo === 2 ? 2 : Math.max(0, keep.indexOf(H.patTo));
+      if (layers.length < 2 && patTo === 2) patTo = 0;
+      return { layers, patTo, fit: H.fit, tile: H.tile };
+    };
     const showPrev = () => {
       if (prev) prev.destroy();
+      const spec = holoSpec();
       const card = { id: 'preview', name: box.querySelector('#cn').value || '이름 없는 원화', supply: supplyNow(), rarity: rarityOf(supplyNow()),
-        holo: { type: H.type, i: H.i, fit: H.fit, tile: H.tile, pat: !!H.pat } };
+        holo: { ...spec, pat: !!H.pat } };
       prev = new Holo.Card3D(box.querySelector('#holoPrev'), { card, art: dataUrl, patUrl: H.pat, auto: true, size: 230 });
       bindC3Tools(box.querySelector('#holoPrev').nextElementSibling, prev, card, null);
     };
     const oldClose = m.onclose; m.onclose = () => { if (prev) prev.destroy(); if (oldClose) oldClose(); };
     const remakePat = () => { H.pat = H.src ? makePattern(H.src, H.inv, H.fit) : null; showPrev(); };
-    box.querySelectorAll('[data-holo]').forEach(b => b.onclick = () => {
-      H.type = b.dataset.holo;
-      box.querySelectorAll('[data-holo]').forEach(x => x.classList.toggle('on', x === b));
-      box.querySelector('#holoOpts').classList.toggle('hidden', H.type === 'none');
-      showPrev();
-    });
-    box.querySelector('#hi').oninput = e => {
-      H.i = e.target.value / 100; box.querySelector('#hiv').textContent = e.target.value;
-      box.querySelector('#holoPrev .c3-front').style.setProperty('--hi', H.i);
+    const syncPick = () => {
+      const L = H.layers[H.cur];
+      box.querySelectorAll('[data-layer]').forEach(b => b.classList.toggle('on', +b.dataset.layer === H.cur));
+      box.querySelectorAll('[data-holo]').forEach(x => x.classList.toggle('on', x.dataset.holo === L.type));
+      box.querySelector('#ln0').textContent = holoName(H.layers[0].type); box.querySelector('#ln1').textContent = holoName(H.layers[1].type);
+      box.querySelector('#hi').value = Math.round(L.i * 100); box.querySelector('#hiv').textContent = Math.round(L.i * 100);
+      box.querySelector('#holoOpts').classList.toggle('hidden', !H.layers.some(l => l.type !== 'none'));
     };
+    box.querySelectorAll('[data-layer]').forEach(b => b.onclick = () => { H.cur = +b.dataset.layer; syncPick(); });
+    box.querySelectorAll('[data-holo]').forEach(b => b.onclick = () => {
+      const other = H.layers[1 - H.cur].type;
+      if (b.dataset.holo !== 'none' && b.dataset.holo === other) return toast('다른 층에 이미 같은 홀로가 있어요');
+      H.layers[H.cur].type = b.dataset.holo;
+      syncPick(); showPrev();
+    });
+    box.querySelector('#hi').oninput = e => { H.layers[H.cur].i = e.target.value / 100; box.querySelector('#hiv').textContent = e.target.value; };
+    box.querySelector('#hi').onchange = () => showPrev();
+    box.querySelectorAll('[data-pt]').forEach(b => b.onclick = () => {
+      H.patTo = +b.dataset.pt; box.querySelectorAll('[data-pt]').forEach(x => x.classList.toggle('on', x === b)); showPrev();
+    });
     box.querySelector('#patUp').onclick = () => box.querySelector('#patFile').click();
     box.querySelector('#patFile').onchange = e => {
       const f = e.target.files[0]; e.target.value = ''; if (!f) return;
@@ -835,7 +883,7 @@ async function judge(m, cv) {
       const j = await api('/api/create', {
         scanId: r.scanId, name: box.querySelector('#cn').value, desc: box.querySelector('#cd').value, tags: box.querySelector('#ct').value,
         supply: Number(box.querySelector('#cq2').value), mode: box.querySelector('#cm').value, useSeal: box.querySelector("#cseal").checked, hint: box.querySelector('#ch').value,
-        holo: { type: H.type, i: H.i, fit: H.fit, tile: H.tile }, holoPattern: H.type !== 'none' ? H.pat : null,
+        holo: holoSpec(), holoPattern: holoSpec().layers.length ? H.pat : null,
       });
       if (prev) { prev.destroy(); prev = null; }
       box.innerHTML = `<div class="result ok">「${esc(j.card.name)}」 등록 완료! ${j.card.rarity} · ${j.card.supply}장</div>

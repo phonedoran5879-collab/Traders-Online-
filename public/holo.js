@@ -28,26 +28,77 @@
       const x = rnd() * 512, y = rnd() * 512, a = rnd();
       c.fillStyle = `rgba(255,255,255,${a * a})`; c.fillRect(x, y, rnd() < .9 ? 1 : 2, rnd() < .9 ? 1 : 2);
     }
+    // 물결 띠
+    const wv = document.createElement('canvas'); wv.width = 256; wv.height = 256;
+    const w = wv.getContext('2d');
+    for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x += 2) {
+      const v = y + Math.sin(x / 256 * Math.PI * 4) * 18 + Math.sin(x / 256 * Math.PI * 10) * 5;
+      w.fillStyle = `hsl(${(v / 256 * 720) % 360},100%,${55 + 15 * Math.sin(v / 9)}%)`; w.fillRect(x, y, 2, 1);
+    }
+    // 벌집
+    const hx = document.createElement('canvas'); hx.width = 104; hx.height = 90;
+    const h = hx.getContext('2d'); h.fillStyle = '#000'; h.fillRect(0, 0, 104, 90);
+    h.strokeStyle = '#fff'; h.lineWidth = 2;
+    const hexAt = (cx, cy, r) => { h.beginPath(); for (let i = 0; i < 6; i++) { const a = Math.PI / 3 * i; h.lineTo(cx + r * Math.cos(a), cy + r * Math.sin(a)); } h.closePath(); h.stroke(); };
+    [[0, 0], [52, 0], [104, 0], [26, 45], [78, 45], [0, 90], [52, 90], [104, 90]].forEach(([x, y]) => hexAt(x, y, 30));
+    // 깨진 유리 (보로노이 조각마다 밝기가 다름)
+    const cr = document.createElement('canvas'); cr.width = 256; cr.height = 358;
+    const q = cr.getContext('2d'), qd = q.createImageData(256, 358);
+    const seeds = Array.from({ length: 46 }, () => [rnd() * 256, rnd() * 358, 0.15 + rnd() * 0.85]);
+    for (let y = 0; y < 358; y++) for (let x = 0; x < 256; x++) {
+      let b1 = 1e9, b2 = 1e9, bi = 0;
+      seeds.forEach(([sx, sy], i) => { const d = (x - sx) ** 2 + (y - sy) ** 2; if (d < b1) { b2 = b1; b1 = d; bi = i; } else if (d < b2) b2 = d; });
+      const edge = Math.sqrt(b2) - Math.sqrt(b1) < 1.6;
+      const v = edge ? 255 : seeds[bi][2] * 210, o = (y * 256 + x) * 4;
+      qd.data[o] = qd.data[o + 1] = qd.data[o + 2] = v; qd.data[o + 3] = 255;
+    }
+    q.putImageData(qd, 0, 0);
+    // 별빛 (별 모양)
+    const st = document.createElement('canvas'); st.width = st.height = 220;
+    const t = st.getContext('2d'); t.fillStyle = '#000'; t.fillRect(0, 0, 220, 220); t.fillStyle = '#fff';
+    for (let i = 0; i < 22; i++) {
+      const cx = rnd() * 220, cy = rnd() * 220, r = 3 + rnd() * 10;
+      t.beginPath(); for (let k = 0; k < 10; k++) { const rr = k % 2 ? r * .42 : r, a = Math.PI / 5 * k - Math.PI / 2; t.lineTo(cx + rr * Math.cos(a), cy + rr * Math.sin(a)); } t.fill();
+    }
+    // 색종이
+    const cf = document.createElement('canvas'); cf.width = cf.height = 200;
+    const f = cf.getContext('2d'); f.fillStyle = '#000'; f.fillRect(0, 0, 200, 200);
+    for (let i = 0; i < 70; i++) {
+      f.save(); f.translate(rnd() * 200, rnd() * 200); f.rotate(rnd() * 3);
+      f.fillStyle = `hsl(${rnd() * 360},100%,62%)`;
+      if (rnd() < .5) f.fillRect(-4, -2, 8 + rnd() * 6, 4); else { f.beginPath(); f.arc(0, 0, 2 + rnd() * 3, 0, 7); f.fill(); }
+      f.restore();
+    }
     const root = document.documentElement.style;
+    root.setProperty('--tex-wave', `url(${wv.toDataURL('image/jpeg', .9)})`);
+    root.setProperty('--tex-hex', `url(${hx.toDataURL()})`);
+    root.setProperty('--tex-crack', `url(${cr.toDataURL('image/jpeg', .9)})`);
+    root.setProperty('--tex-stars', `url(${st.toDataURL()})`);
+    root.setProperty('--tex-confetti', `url(${cf.toDataURL()})`);
     root.setProperty('--tex-sparkle', `url(${sp.toDataURL()})`);
     root.setProperty('--tex-cosmos', `url(${cs.toDataURL('image/jpeg', .85)})`);
   }
 
-  // 카드의 홀로 설정 → class 와 style 문자열
-  function holoAttrs(card, patUrlOverride) {
-    const h = card.holo || { type: 'none' };
-    if (!h.type || h.type === 'none') return { cls: '', style: '', type: 'none' };
-    let style = `--hi:${h.i ?? .8};`;
-    const pat = patUrlOverride || (h.pat ? `/holo/${card.id}` : '');
-    if (pat) {
-      style += `--pat:url('${pat}');`;
-      style += h.fit === 'tile' ? `--patsz:${h.tile || 30}% auto;--patrep:repeat;` : '--patsz:100% 100%;--patrep:no-repeat;';
-    }
-    return { cls: `holo h-${h.type}`, style, type: h.type };
+  // 카드의 홀로 설정 → 층 HTML. 홀로는 최대 2개가 겹치고, 모양 이미지는 1층·2층·둘 다 중 골라 입힌다
+  function layersOf(h) {
+    h = h || {};
+    if (Array.isArray(h.layers)) return h.layers.filter(l => l && l.type && l.type !== 'none').slice(0, 2);
+    return h.type && h.type !== 'none' ? [{ type: h.type, i: h.i ?? .8 }] : [];
   }
-  // 카드 안쪽 홀로 층 (테두리 홀로는 카드 바탕, 나머지는 그림 위)
-  const layers = type => type === 'none' ? '' : '<div class="hl"></div><div class="hl2"></div><div class="glare"></div>';
-
+  function holoParts(card, patUrlOverride) {
+    const h = card.holo || {}, L = layersOf(h);
+    if (!L.length) return { cls: '', outer: '', inner: '' };
+    const pat = patUrlOverride || (h.pat ? `/holo/${card.id}` : '');
+    const patStyle = pat ? `--pat:url('${pat}');` + (h.fit === 'tile' ? `--patsz:${h.tile || 30}% auto;--patrep:repeat;` : '--patsz:100% 100%;--patrep:no-repeat;') : '';
+    let outer = '', inner = '';
+    L.forEach((l, idx) => {
+      const usePat = pat && ((h.patTo || 0) === 2 || (h.patTo || 0) === idx);
+      const div = `<div class="hx h-${l.type}" style="--hi:${l.i ?? .8};${usePat ? patStyle : ''}"><div class="hl"></div><div class="hl2"></div></div>`;
+      if (l.type === 'frame') outer += div; else inner += div;
+    });
+    if (inner) inner += '<div class="glare"></div>'; else outer += '<div class="hx"><div class="glare"></div></div>';
+    return { cls: 'holo' + (L.length > 1 ? ' holo2' : ''), outer, inner };
+  }
   // 각도(도) → 홀로 위치 변수
   function setVars(el, ax, ay, extra = 0) {
     const mx = clamp(50 + ay / 60 * 50, 0, 100), my = clamp(50 - ax / 60 * 50, 0, 100);
@@ -80,14 +131,14 @@
   class Card3D {
     constructor(host, { card, copy, art, patUrl, auto = false, size }) {
       this.host = host; this.auto = auto;
-      const ha = holoAttrs(card, patUrl);
+      const ha = holoParts(card, patUrl);
       const rc = { '유일': 'r-u', '전설': 'r-l', '희귀': 'r-r', '일반': 'r-c' }[card.rarity] || 'r-c';
       const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
       const serial = copy ? `#${copy.serial}/${card.supply}` : `${card.supply}장 한정`;
       host.innerHTML = `<div class="c3-stage" style="${size ? `--cw:${size}px` : ''}"><div class="c3-shadow"></div><div class="c3-card">
-        <div class="c3-face tcard c3-front ${rc} ${ha.cls}" style="${ha.style}">
-          ${ha.type === 'frame' ? layers('frame') : ''}
-          <div class="art"><img src="${art || `/img/${card.id}`}" alt="" draggable="false">${ha.type !== 'frame' ? layers(ha.type) : ''}</div>
+        <div class="c3-face tcard c3-front ${rc} ${ha.cls}">
+          ${ha.outer}
+          <div class="art"><img src="${art || `/img/${card.id}`}" alt="" draggable="false">${ha.inner}</div>
           <div class="meta"><b>${esc(card.name)}</b><span>${serial}</span></div>
         </div>
         <div class="c3-face c3-back"><div class="cb-ring"><div class="cb-logo">원화</div><div class="cb-sub">WONHWA EXCHANGE</div></div>
@@ -193,6 +244,6 @@
     }
   }
 
-  window.Holo = { makeTextures, holoAttrs, layers, Card3D, hoverTilt, setVars };
+  window.Holo = { makeTextures, holoParts, layersOf, Card3D, hoverTilt, setVars };
   makeTextures(); hoverTilt();
 })();

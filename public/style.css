@@ -168,7 +168,6 @@ body.dragging .dropcover{display:grid;place-items:center;position:fixed;inset:0;
   background-position:calc(var(--bgx) * 2) calc(var(--bgy) * 2),calc(100% - var(--bgx)) var(--bgy),var(--bgx) var(--bgy);
   background-blend-mode:screen,multiply,normal;
   filter:brightness(1.1) contrast(1.6)}
-.h-sparkle .glare{opacity:calc(var(--ho) * .6)}
 /* 코스모스: 은하 무늬가 시차를 두고 흐름 */
 .h-cosmos .hl{
   background-image:var(--tex-cosmos),linear-gradient(125deg,hsl(190,100%,60%),hsl(260,100%,65%),hsl(320,100%,62%),hsl(40,100%,60%),hsl(190,100%,60%));
@@ -184,12 +183,15 @@ body.dragging .dropcover{display:grid;place-items:center;position:fixed;inset:0;
   background-size:300% 300%,220% 220%;
   background-position:var(--bgx) var(--bgy),calc(100% - var(--bgx)) var(--bgy);
   opacity:calc(.35 + var(--ho) * var(--hi) * .75)}
-.h-gold .glare{mix-blend-mode:soft-light}
 /* 테두리 홀로: 그림은 그대로, 카드 테두리만 빛남 */
 .h-frame>.hl{mix-blend-mode:hard-light;opacity:calc(.45 + var(--ho) * var(--hi) * .6);border-radius:8px}
 .h-frame>.glare{border-radius:8px}
-.h-frame .art{z-index:1}
-.h-frame .meta{position:relative;z-index:2;text-shadow:0 1px 3px rgba(0,0,0,.9)}
+.hx{position:absolute;inset:0;pointer-events:none;border-radius:inherit}
+.tcard>.hx{z-index:0;border-radius:8px}
+.tcard .art{z-index:1}
+.tcard .meta{position:relative;z-index:2}
+.tcard:has(>.h-frame) .meta{text-shadow:0 1px 3px rgba(0,0,0,.9)}
+.tcard.holo2:not(.c3-front)::after{content:"홀로×2"!important}
 .tcard.holo:not(.c3-front)::after{content:"홀로";position:absolute;bottom:30px;right:9px;font-size:9px;padding:1px 5px;border-radius:5px;background:linear-gradient(90deg,#ff8a8a,#ffe48a,#8affc1,#8ad0ff,#d48aff);color:#1b140c;font-weight:800;z-index:3}
 
 /* ───── 3D 카드 ───── */
@@ -244,3 +246,82 @@ input[type=range]{padding:0;accent-color:var(--gold)}
 .h-gold .hl2{background-image:linear-gradient(115deg,#fff3c4,#e8c065,#fff8dc,#d8a845,#fff3c4);opacity:calc(var(--ho) * var(--hi) * .55)}
 .h-frame>.hl2{display:none}
 .h-sparkle .hl2{opacity:calc(var(--ho) * var(--hi) * .3)}
+
+/* ───── 추가 홀로 17종 ───── */
+/* 실버 */
+.h-silver .hl{mix-blend-mode:overlay;opacity:calc(.3 + var(--ho) * var(--hi) * .75);
+  background-image:linear-gradient(115deg,transparent 25%,rgba(255,255,255,.95) 41%,#eef2f7 46%,rgba(140,150,165,.9) 54%,transparent 70%),repeating-linear-gradient(115deg,#8e98a3 0 3%,#f6f8fb 5%,#727b86 8%,#c9d0d8 11%);
+  background-size:300% 300%,220% 220%;background-position:var(--bgx) var(--bgy),calc(100% - var(--bgx)) var(--bgy)}
+.h-silver .hl2{background-image:linear-gradient(115deg,#fff,#dfe5ec,#fff,#c9d1da,#fff);background-size:300% 300%}
+/* 로즈골드 */
+.h-rosegold .hl{mix-blend-mode:overlay;opacity:calc(.3 + var(--ho) * var(--hi) * .75);
+  background-image:linear-gradient(115deg,transparent 25%,rgba(255,214,205,.95) 40%,#fff1ec 46%,rgba(183,110,121,.95) 54%,transparent 70%),repeating-linear-gradient(115deg,#b76e79 0 3%,#f7d6d0 5%,#8e4a55 8%,#e8a598 11%);
+  background-size:300% 300%,220% 220%;background-position:var(--bgx) var(--bgy),calc(100% - var(--bgx)) var(--bgy)}
+.h-rosegold .hl2{background-image:linear-gradient(115deg,#ffe3dc,#f1b9ad,#fff0eb,#e4a094,#ffe3dc);background-size:300% 300%}
+/* 프리즘: 각진 무지개 조각 */
+.h-prism .hl{background-image:repeating-conic-gradient(from 0deg at 50% 50%,hsl(0,100%,70%) 0 15deg,hsl(55,100%,68%) 15deg 30deg,hsl(120,100%,64%) 30deg 45deg,hsl(190,100%,70%) 45deg 60deg,hsl(250,100%,75%) 60deg 75deg,hsl(310,100%,72%) 75deg 90deg),repeating-conic-gradient(from 45deg at 20% 80%,rgba(255,255,255,.5) 0 10deg,transparent 10deg 25deg);
+  background-size:230% 230%,180% 180%;background-position:var(--bgx) var(--bgy),calc(100% - var(--bgx)) calc(100% - var(--bgy));background-blend-mode:overlay;filter:brightness(.68) contrast(1.35)}
+/* 오로라: 커튼처럼 흐르는 초록·보라 빛 */
+.h-aurora .hl{background-image:repeating-linear-gradient(90deg,rgba(255,255,255,.2) 0 2px,transparent 2px 9px),linear-gradient(170deg,transparent 8%,hsla(150,100%,60%,.95) 28%,hsla(190,100%,62%,.8) 42%,hsla(280,100%,68%,.95) 58%,hsla(320,100%,65%,.6) 70%,transparent 88%);
+  background-size:100% 100%,100% 260%;background-position:center,50% var(--bgy);background-blend-mode:overlay;filter:brightness(.8) saturate(1.2)}
+.h-aurora .hl2{background-image:linear-gradient(170deg,#d6ffe9,#d6f4ff,#ecdcff,#ffd9f1);background-size:100% 260%;background-position:50% var(--bgy)}
+/* 방사광: 빛이 닿는 곳에서 퍼지는 빛줄기 */
+.h-radiant .hl{background-image:repeating-conic-gradient(from 0deg at var(--mx) var(--my),rgba(255,255,255,.95) 0 2.5deg,transparent 2.5deg 9deg),linear-gradient(115deg,hsl(0,100%,65%),hsl(60,100%,62%),hsl(150,100%,58%),hsl(210,100%,66%),hsl(290,100%,70%),hsl(360,100%,65%));
+  background-size:100% 100%,300% 300%;background-position:center,var(--bgx) var(--bgy);background-blend-mode:multiply;filter:brightness(.8) contrast(1.2)}
+/* 파문: 빛 위치에서 퍼지는 동심원 */
+.h-ripple .hl{background-image:repeating-radial-gradient(circle at var(--mx) var(--my),hsl(0,100%,68%) 0 5px,hsl(55,100%,66%) 5px 10px,hsl(140,100%,62%) 10px 15px,hsl(200,100%,68%) 15px 20px,hsl(280,100%,74%) 20px 25px,hsl(340,100%,70%) 25px 30px);filter:brightness(.62) contrast(1.3)}
+/* 물결 */
+.h-wave .hl{background-image:var(--tex-wave);background-size:180% 140%;background-position:var(--bgx) var(--bgy);filter:brightness(.7) contrast(1.3)}
+/* 스캔라인: 가로줄 레트로 */
+.h-scan .hl{background-image:repeating-linear-gradient(0deg,rgba(255,255,255,.75) 0 1.5px,transparent 1.5px 4px),linear-gradient(180deg,hsl(0,100%,62%),hsl(60,100%,60%),hsl(150,100%,55%),hsl(210,100%,62%),hsl(290,100%,68%),hsl(360,100%,62%));
+  background-size:100% 100%,100% 300%;background-position:center,50% var(--bgy);background-blend-mode:multiply;filter:brightness(.85) contrast(1.4)}
+/* 다이아 체크 */
+.h-checker .hl{background-image:repeating-linear-gradient(45deg,rgba(255,255,255,.9) 0 1.5px,transparent 1.5px 13px),repeating-linear-gradient(-45deg,rgba(255,255,255,.9) 0 1.5px,transparent 1.5px 13px),linear-gradient(115deg,hsl(0,100%,66%),hsl(60,100%,62%),hsl(150,100%,58%),hsl(210,100%,66%),hsl(290,100%,70%),hsl(360,100%,66%));
+  background-size:100% 100%,100% 100%,300% 300%;background-position:center,center,var(--bgx) var(--bgy);background-blend-mode:screen,multiply;filter:brightness(.7) contrast(1.3)}
+/* 벌집 */
+.h-hexa .hl{background-image:var(--tex-hex),linear-gradient(115deg,hsl(0,100%,66%),hsl(60,100%,62%),hsl(150,100%,58%),hsl(210,100%,66%),hsl(290,100%,70%),hsl(360,100%,66%));
+  background-size:52px 45px,300% 300%;background-position:center,var(--bgx) var(--bgy);background-blend-mode:multiply;filter:brightness(1.05) contrast(1.4)}
+/* 깨진 유리: 조각마다 다르게 번쩍임 */
+.h-shatter .hl{background-image:var(--tex-crack),linear-gradient(115deg,hsl(0,100%,66%),hsl(60,100%,62%),hsl(150,100%,58%),hsl(210,100%,66%),hsl(290,100%,70%),hsl(360,100%,66%),hsl(60,100%,62%));
+  background-size:100% 100%,400% 400%;background-position:center,var(--bgx) var(--bgy);background-blend-mode:multiply;filter:brightness(1.05) contrast(1.5)}
+/* 별빛 */
+.h-starlight .hl{background-image:var(--tex-stars),var(--tex-stars),linear-gradient(115deg,hsl(45,100%,70%),hsl(200,100%,70%),hsl(290,100%,75%),hsl(45,100%,70%));
+  background-size:150px 150px,95px 95px,300% 300%;background-position:var(--bgx) var(--bgy),calc(100% - var(--bgx)) calc(var(--bgy) * 1.5),var(--bgx) var(--bgy);background-blend-mode:screen,multiply;filter:brightness(1.05)}
+/* 색종이 */
+.h-confetti .hl{background-image:var(--tex-confetti),var(--tex-confetti);background-size:170px 170px,120px 120px;background-position:var(--bgx) var(--bgy),calc(100% - var(--bgx) * 1.4) var(--bgy);background-blend-mode:screen;filter:saturate(1.3)}
+/* 불꽃 */
+.h-fire .hl{background-image:repeating-linear-gradient(80deg,rgba(255,170,40,.55) 0 3px,transparent 3px 10px),radial-gradient(ellipse at var(--mx) 115%,hsl(52,100%,66%),hsl(28,100%,56%) 30%,hsl(2,100%,48%) 58%,transparent 80%);
+  background-size:100% 160%,140% 140%;background-position:50% var(--bgy),center;background-blend-mode:overlay;filter:brightness(.9) saturate(1.3)}
+.h-fire .hl2{background-image:linear-gradient(0deg,#ffd2b3,#ffe9c9,#fff);background-size:100% 100%}
+/* 얼음 */
+.h-ice .hl{background-image:repeating-linear-gradient(60deg,rgba(255,255,255,.7) 0 1px,transparent 1px 17px),repeating-linear-gradient(-60deg,rgba(255,255,255,.55) 0 1px,transparent 1px 23px),linear-gradient(115deg,hsl(190,100%,82%),#fff,hsl(205,100%,68%),hsl(180,100%,88%),#fff,hsl(215,100%,74%));
+  background-size:100% 100%,100% 100%,300% 300%;background-position:center,center,var(--bgx) var(--bgy);background-blend-mode:screen,screen;filter:brightness(.85)}
+.h-ice .hl2{background-image:linear-gradient(115deg,#e6fbff,#cdeeff,#f5feff,#c3e6ff);background-size:300% 300%}
+/* 네온: 분홍·청록 빛이 가장자리와 빛 위치에서 번짐 */
+.h-neon .hl{mix-blend-mode:screen;opacity:calc(var(--ho) * var(--hi) * .9);
+  background-image:radial-gradient(circle at var(--mx) var(--my),hsla(305,100%,62%,.85),transparent 42%),radial-gradient(circle at calc(100% - var(--mx)) calc(100% - var(--my)),hsla(180,100%,55%,.85),transparent 42%);
+  box-shadow:inset 0 0 14px hsla(305,100%,65%,.9),inset 0 0 34px hsla(180,100%,60%,.55)}
+.h-neon .hl2{display:none}
+/* 진주: 은은한 파스텔 무지갯빛 */
+.h-pearl .hl{mix-blend-mode:soft-light;opacity:calc(.25 + var(--ho) * var(--hi) * .8);
+  background-image:linear-gradient(115deg,#ffd6ee,#d6f2ff,#eaffd6,#fff0d1,#e6d6ff,#ffd6ee,#d6f2ff);background-size:300% 300%;background-position:var(--bgx) var(--bgy)}
+.h-pearl .hl2{background-image:linear-gradient(115deg,#fff0f8,#eef9ff,#f8ffef,#fff7ea,#f4efff);opacity:calc(var(--ho) * var(--hi) * .7)}
+.holopick{grid-template-columns:repeat(auto-fill,minmax(70px,1fr))}
+.holopick button{font-size:12px;padding:7px 2px}
+.sw-silver{background:linear-gradient(135deg,#727b86,#f6f8fb 45%,#8e98a3 60%,#fff)!important}
+.sw-rosegold{background:linear-gradient(135deg,#8e4a55,#f7d6d0 45%,#b76e79 60%,#fff1ec)!important}
+.sw-prism{background:conic-gradient(#ff6b6b 0 60deg,#ffe56b 0 120deg,#6bff8f 0 180deg,#6bd9ff 0 240deg,#9d7bff 0 300deg,#ff7be0 0)!important}
+.sw-aurora{background:linear-gradient(170deg,#0b1020 10%,#3dffa0 40%,#7a5cff 70%,#0b1020)!important}
+.sw-radiant{background:repeating-conic-gradient(from 0deg at 50% 50%,#fff 0 6deg,#ff9b5c 6deg 18deg)!important}
+.sw-ripple{background:repeating-radial-gradient(circle,#ff6b6b 0 3px,#ffe56b 3px 6px,#6bd9ff 6px 9px,#c27bff 9px 12px)!important}
+.sw-wave{background:repeating-radial-gradient(ellipse at 50% -60%,#6bd9ff 0 4px,#ff7be0 4px 8px,#ffe56b 8px 12px)!important}
+.sw-scan{background:repeating-linear-gradient(0deg,#fff 0 1px,transparent 1px 3px),linear-gradient(#ff6b6b,#6bff8f,#6bd9ff)!important}
+.sw-checker{background:repeating-linear-gradient(45deg,#fff 0 1px,transparent 1px 6px),repeating-linear-gradient(-45deg,#fff 0 1px,transparent 1px 6px),linear-gradient(135deg,#ff6b6b,#6bd9ff)!important}
+.sw-hexa{background:radial-gradient(circle at 50% 50%,transparent 40%,#fff 42% 48%,transparent 50%) 0 0/13px 13px,linear-gradient(135deg,#ffe56b,#6bd9ff)!important}
+.sw-shatter{background:conic-gradient(from 20deg at 40% 60%,#fff 0 40deg,#999 0 110deg,#ddd 0 190deg,#666 0 260deg,#bbb 0),linear-gradient(#fff,#fff)!important;background-blend-mode:multiply}
+.sw-starlight{background:radial-gradient(circle at 30% 35%,#fff 0 2px,transparent 3px),radial-gradient(circle at 70% 65%,#fff 0 3px,transparent 4px),linear-gradient(135deg,#ffd76b,#9d7bff)!important}
+.sw-confetti{background:radial-gradient(circle at 25% 30%,#ff5c8a 0 3px,transparent 4px),radial-gradient(circle at 70% 40%,#5cd3ff 0 3px,transparent 4px),radial-gradient(circle at 45% 75%,#ffe55c 0 3px,transparent 4px),#222!important}
+.sw-fire{background:radial-gradient(ellipse at 50% 110%,#ffe56b,#ff8a2a 40%,#d12a1a 70%,#300 100%)!important}
+.sw-ice{background:linear-gradient(135deg,#bfefff,#fff 40%,#6bbcff 60%,#e9fbff)!important}
+.sw-neon{background:#111!important;box-shadow:inset 0 0 6px #ff3df0,inset 0 0 12px #2ff}
+.sw-pearl{background:linear-gradient(135deg,#ffd6ee,#d6f2ff,#eaffd6,#fff0d1)!important}

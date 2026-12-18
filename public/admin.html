@@ -31,7 +31,7 @@ async function call(p, body) {
 }
 const fmt = t => new Date(t).toLocaleString('ko-KR');
 const kb = n => n ? (n / 1024).toFixed(0) + 'KB' : '';
-const NAMES = { auto: '자동', manual: '수동', shutdown: '종료 직전', 'before-restore': '복원 직전', import: '가져오기' };
+const NAMES = { auto: '자동', manual: '수동', shutdown: '종료 직전', 'before-restore': '복원 직전', 'before-delete': '카드 삭제 직전', import: '가져오기' };
 async function load() {
   localStorage.setItem('wh_admin', $('#key').value);
   let s;
@@ -46,9 +46,13 @@ async function load() {
       <div class="row"><button id="snap" class="gold">지금 백업</button><button id="exp">전체 내려받기</button><button id="imp">파일에서 복원</button></div>
       <input type="file" id="impf" accept=".gz" class="hidden">
     </div>
+    <h2>카드 ${s.counts.cards}종</h2>
+    <div class="panel"><input id="cf" placeholder="카드 이름·창작자 검색" style="margin-bottom:10px"><div id="clist" class="muted">불러오는 중…</div></div>
+    <h2>백업</h2>
     <div class="panel"><table><tr><th>시각</th><th>종류</th><th>크기</th><th></th></tr>
     ${s.list.map(x => `<tr><td>${fmt(x.t)}</td><td><span class="tag">${NAMES[x.reason] || x.reason}</span></td><td class="muted">${kb(x.size)}</td><td><button class="sm" data-k="${x.k}">이 시점으로 복원</button></td></tr>`).join('')}
     </table><p class="muted">최근 자동 백업 180개, 최근 72시간은 1시간마다 1개, 최근 30일은 하루마다 1개를 보관합니다. 복원하기 직전 상태도 자동으로 백업됩니다.</p></div>`;
+  loadCards();
   $('#snap').onclick = async () => { try { await call('/api/admin/backup', {}); load(); } catch (e) { alert(e.message); } };
   $('#exp').onclick = async () => {
     const r = await fetch('/api/admin/export', { headers: H() });
@@ -65,6 +69,25 @@ async function load() {
   document.querySelectorAll('[data-k]').forEach(b => b.onclick = async () => {
     if (!confirm('서버 전체를 이 시점으로 되돌릴까요? 그 뒤의 거래는 사라집니다 (지금 상태는 따로 백업됩니다).')) return;
     try { await call('/api/admin/restore', { k: b.dataset.k }); alert('복원했습니다'); load(); } catch (e) { alert(e.message); }
+  });
+}
+let CARDS = [];
+async function loadCards() {
+  try { CARDS = await call('/api/admin/cards'); } catch (e) { $('#clist').textContent = e.message; return; }
+  drawCards();
+  $('#cf').oninput = drawCards;
+}
+function drawCards() {
+  const q = ($('#cf').value || '').toLowerCase();
+  const list = CARDS.filter(c => !q || c.name.toLowerCase().includes(q) || c.creator.toLowerCase().includes(q));
+  $('#clist').innerHTML = list.length ? `<table>${list.map(c => `<tr>
+      <td style="width:46px"><img src="/img/${c.id}" style="width:40px;height:56px;object-fit:cover;border-radius:4px"></td>
+      <td><b>${c.name.replace(/</g, '&lt;')}</b><br><span class="muted">${c.creator} · ${c.rarity} · 현존 ${c.alive}/${c.supply} · ${fmt(c.created)}</span></td>
+      <td style="text-align:right"><button class="sm red" data-del="${c.id}">삭제</button></td></tr>`).join('')}</table>` : '카드가 없습니다';
+  document.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+    const c = CARDS.find(x => x.id === b.dataset.del);
+    if (!confirm(`「${c.name}」 카드를 서버에서 완전히 지울까요? 사본이 모두 사라지고 판매·경매·교환은 취소됩니다.`)) return;
+    try { const r = await call('/api/admin/card/delete', { id: c.id }); alert(`삭제했습니다 (사본 ${r.copies}장 회수)`); load(); } catch (e) { alert(e.message); }
   });
 }
 $('#go').onclick = load;
