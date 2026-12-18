@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>원화 거래소 · 백업 관리</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  body{padding:16px;max-width:820px;margin:0 auto}
+  table{width:100%;border-collapse:collapse;font-size:14px}
+  td,th{padding:8px 6px;border-bottom:1px solid var(--line);text-align:left}
+  th{color:var(--mute);font-weight:500}
+  .tag{font-size:11px;padding:2px 6px;border-radius:6px;border:1px solid var(--line)}
+</style>
+</head>
+<body>
+<h2 style="color:var(--gold)">백업 관리</h2>
+<div class="panel">
+  <label>관리자 키 (서버 환경 변수 ADMIN_KEY)</label>
+  <div class="row"><input id="key" type="password"><button id="go" class="gold" style="flex:.35">열기</button></div>
+</div>
+<div id="out"></div>
+<script>
+const $ = s => document.querySelector(s);
+$('#key').value = localStorage.getItem('wh_admin') || '';
+const H = () => ({ 'x-admin': $('#key').value, 'Content-Type': 'application/json' });
+async function call(p, body) {
+  const r = await fetch(p, { method: body ? 'POST' : 'GET', headers: H(), body: body ? JSON.stringify(body) : undefined });
+  const j = await r.json(); if (!r.ok) throw new Error(j.error); return j;
+}
+const fmt = t => new Date(t).toLocaleString('ko-KR');
+const kb = n => n ? (n / 1024).toFixed(0) + 'KB' : '';
+const NAMES = { auto: '자동', manual: '수동', shutdown: '종료 직전', 'before-restore': '복원 직전', import: '가져오기' };
+async function load() {
+  localStorage.setItem('wh_admin', $('#key').value);
+  let s;
+  try { s = await call('/api/admin/status'); } catch (e) { $('#out').innerHTML = `<div class="result bad">${e.message}</div>`; return; }
+  $('#out').innerHTML = `
+    <div class="panel">
+      <div class="stats"><div><b>${s.counts.users}</b><span>유저</span></div><div><b>${s.counts.cards}</b><span>카드</span></div><div><b>${s.counts.copies}</b><span>사본</span></div><div><b>${s.backup.count}</b><span>보관 중인 백업</span></div></div>
+      <p>자동 백업 <b>${s.backup.intervalSec}초</b>마다 (바뀐 게 있을 때만) · 마지막 ${s.backup.lastAt ? fmt(s.backup.lastAt) : '없음'}
+      ${s.backup.lastErr ? `<br><span style="color:var(--red)">마지막 오류: ${s.backup.lastErr}</span>` : ''}</p>
+      <p class="muted">저장소: ${s.persistent ? 'PostgreSQL (영구)' : '<span style="color:var(--red)">서버 내부 파일 — 재배포 때 지워질 수 있음. DATABASE_URL을 설정하세요</span>'}
+      · 백업 미러: ${s.backup.mirror ? '사용 중' : '없음 (BACKUP_DATABASE_URL로 두 번째 저장소 지정 가능)'}</p>
+      <div class="row"><button id="snap" class="gold">지금 백업</button><button id="exp">전체 내려받기</button><button id="imp">파일에서 복원</button></div>
+      <input type="file" id="impf" accept=".gz" class="hidden">
+    </div>
+    <div class="panel"><table><tr><th>시각</th><th>종류</th><th>크기</th><th></th></tr>
+    ${s.list.map(x => `<tr><td>${fmt(x.t)}</td><td><span class="tag">${NAMES[x.reason] || x.reason}</span></td><td class="muted">${kb(x.size)}</td><td><button class="sm" data-k="${x.k}">이 시점으로 복원</button></td></tr>`).join('')}
+    </table><p class="muted">최근 자동 백업 180개, 최근 72시간은 1시간마다 1개, 최근 30일은 하루마다 1개를 보관합니다. 복원하기 직전 상태도 자동으로 백업됩니다.</p></div>`;
+  $('#snap').onclick = async () => { try { await call('/api/admin/backup', {}); load(); } catch (e) { alert(e.message); } };
+  $('#exp').onclick = async () => {
+    const r = await fetch('/api/admin/export', { headers: H() });
+    if (!r.ok) return alert((await r.json()).error);
+    const name = (r.headers.get('Content-Disposition') || '').match(/filename="(.+)"/)?.[1] || 'wonhwa-full.json.gz';
+    const a = document.createElement('a'); a.href = URL.createObjectURL(await r.blob()); a.download = name; a.click();
+  };
+  $('#imp').onclick = () => $('#impf').click();
+  $('#impf').onchange = async e => {
+    const f = e.target.files[0]; if (!f || !confirm(`${f.name} 파일로 서버 전체를 되돌릴까요?`)) return;
+    const r = await fetch('/api/admin/import', { method: 'POST', headers: { 'x-admin': $('#key').value, 'Content-Type': 'application/octet-stream' }, body: f });
+    const j = await r.json(); alert(r.ok ? `복원 완료 (카드 ${j.cards}종)` : j.error); load();
+  };
+  document.querySelectorAll('[data-k]').forEach(b => b.onclick = async () => {
+    if (!confirm('서버 전체를 이 시점으로 되돌릴까요? 그 뒤의 거래는 사라집니다 (지금 상태는 따로 백업됩니다).')) return;
+    try { await call('/api/admin/restore', { k: b.dataset.k }); alert('복원했습니다'); load(); } catch (e) { alert(e.message); }
+  });
+}
+$('#go').onclick = load;
+if ($('#key').value) load();
+</script>
+</body>
+</html>

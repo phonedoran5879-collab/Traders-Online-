@@ -78,6 +78,7 @@ function cardSummary(card) {
     mode: card.mode, useSeal: card.useSeal, hint: card.hint, created: card.created,
     creator: nameOf(card.creator), discoverer: card.discoverer ? nameOf(card.discoverer) : null,
     lastPrice: lastPrice(card), high: card.high || 0, floor: floorPrice(card.id),
+    holo: card.holo || { type: 'none', i: 0.8, pat: false, fit: 'stretch', tile: 30 },
   };
 }
 function copySummary(c) {
@@ -292,13 +293,31 @@ app.post('/api/create', route(req => {
   const useSeal = mode === 'field' && !!req.body.useSeal && supply > 1;
   const hint = mode === 'field' ? String(req.body.hint || '').trim().slice(0, 120) : '';
 
-  const card = { id: uid('k'), name, desc, tags, supply, mode, useSeal, hint, creator: u.id, created: now(),
+  // 홀로: 종류·세기·모양 이미지(선택). 등록 후에는 바꿀 수 없다.
+  const hb = req.body.holo || {};
+  const HOLOS = ['none', 'foil', 'rainbow', 'sparkle', 'cosmos', 'gold', 'frame'];
+  const holo = {
+    type: HOLOS.includes(hb.type) ? hb.type : 'none',
+    i: Math.max(0.2, Math.min(1, Number(hb.i) || 0.8)),
+    pat: false,
+    fit: hb.fit === 'tile' ? 'tile' : 'stretch',
+    tile: Math.max(8, Math.min(100, Math.round(Number(hb.tile) || 30))),
+  };
+  let holoPattern = null;
+  if (holo.type !== 'none' && req.body.holoPattern) {
+    const m = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(String(req.body.holoPattern));
+    need(m, '홀로 모양 이미지는 PNG·JPEG·WEBP만 됩니다');
+    need(m[2].length < 3e6, '홀로 모양 이미지가 너무 큽니다 (2MB 이하)');
+    holoPattern = req.body.holoPattern; holo.pat = true;
+  }
+  const card = { id: uid('k'), name, desc, tags, supply, mode, useSeal, hint, creator: u.id, created: now(), holo,
     minted: 0, burned: 0, sales: [], high: 0, discoverer: null, seals: {} };
   S.cards[card.id] = card;
   feats[card.id] = sc.f; coarse[card.id] = V.coarse(sc.f);
   imgs.set(card.id, sc.buf);
   putBoth('feat:' + card.id, V.pack(sc.f));
   putBoth('img:' + card.id, sc.buf.toString('base64'));
+  if (holoPattern) { holoImgs.set(card.id, holoPattern); putBoth('holo:' + card.id, holoPattern); }
   scans.delete(req.body.scanId);
 
   if (mode === 'creator') for (let i = 0; i < supply; i++) mint(card, u.id, '발행');
@@ -316,6 +335,17 @@ app.post('/api/create', route(req => {
   return { card: cardSummary(card), codes };
 }));
 
+const holoImgs = new Map();
+app.get('/holo/:id', async (req, res) => {
+  let s = holoImgs.get(req.params.id);
+  if (!s && S.cards[req.params.id] && S.cards[req.params.id].holo && S.cards[req.params.id].holo.pat) {
+    s = await getBoth('holo:' + req.params.id);
+    if (s) holoImgs.set(req.params.id, s);
+  }
+  const m = s && /^data:(image\/[a-z]+);base64,(.+)$/.exec(s);
+  if (!m) return res.status(404).end();
+  res.set('Content-Type', m[1]).set('Cache-Control', 'public, max-age=31536000, immutable').send(Buffer.from(m[2], 'base64'));
+});
 app.get('/img/:id', async (req, res) => {
   let b = imgs.get(req.params.id);
   if (!b && S.cards[req.params.id]) {
@@ -684,6 +714,7 @@ app.get('/api/admin/export', async (req, res) => {
   for (const id of Object.keys(S.cards)) {
     out.feats[id] = await getBoth('feat:' + id);
     out.imgs[id] = await getBoth('img:' + id);
+    if (S.cards[id].holo && S.cards[id].holo.pat) { out.holos = out.holos || {}; out.holos[id] = await getBoth('holo:' + id); }
   }
   const gz = zlib.gzipSync(JSON.stringify(out));
   res.set('Content-Type', 'application/gzip')
@@ -695,6 +726,7 @@ app.post('/api/admin/import', express.raw({ type: '*/*', limit: '500mb' }), arou
   try { data = JSON.parse(zlib.gunzipSync(req.body).toString('utf8')); } catch { fail('전체 백업 파일(.json.gz)이 아닙니다'); }
   need(data && data.state && data.state.users && data.state.cards, '손상된 백업 파일입니다');
   for (const [id, v] of Object.entries(data.feats || {})) if (v) { await store.set('feat:' + id, v); if (mirror) await mirror.set('feat:' + id, v).catch(() => {}); }
+  for (const [id, v] of Object.entries(data.holos || {})) if (v) { await store.set('holo:' + id, v); holoImgs.delete(id); if (mirror) await mirror.set('holo:' + id, v).catch(() => {}); }
   for (const [id, v] of Object.entries(data.imgs || {})) if (v) { await store.set('img:' + id, v); imgs.delete(id); if (mirror) await mirror.set('img:' + id, v).catch(() => {}); }
   await replaceState(data.state, '가져온 백업 파일');
   return { ok: true, cards: Object.keys(S.cards).length };
