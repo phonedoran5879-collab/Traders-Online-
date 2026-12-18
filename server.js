@@ -54,6 +54,14 @@ const int = (v, lo, hi, name) => {
   return n;
 };
 
+const HOLOS = ['none', 'foil', 'rainbow', 'sparkle', 'cosmos', 'gold', 'frame', 'silver', 'rosegold', 'prism', 'aurora', 'radiant',
+  'ripple', 'wave', 'scan', 'checker', 'hexa', 'shatter', 'starlight', 'confetti', 'fire', 'ice', 'neon', 'pearl'];
+// 예전 카드(홀로 1종)도 같은 모양으로 돌려준다
+function holoOf(card) {
+  const h = card.holo || {};
+  const layers = Array.isArray(h.layers) ? h.layers : (h.type && h.type !== 'none' ? [{ type: h.type, i: h.i ?? 0.8 }] : []);
+  return { layers, type: layers[0] ? layers[0].type : 'none', pat: !!h.pat, patTo: h.patTo || 0, fit: h.fit || 'stretch', tile: h.tile || 30 };
+}
 function rarity(supply) { return supply === 1 ? '유일' : supply <= 10 ? '전설' : supply <= 100 ? '희귀' : '일반'; }
 function aliveOf(card) { return card.minted - card.burned; }
 function nameOf(id) { return S.users[id] ? S.users[id].name : '?'; }
@@ -78,7 +86,7 @@ function cardSummary(card) {
     mode: card.mode, useSeal: card.useSeal, hint: card.hint, created: card.created,
     creator: nameOf(card.creator), discoverer: card.discoverer ? nameOf(card.discoverer) : null,
     lastPrice: lastPrice(card), high: card.high || 0, floor: floorPrice(card.id),
-    holo: card.holo || { type: 'none', i: 0.8, pat: false, fit: 'stretch', tile: 30 },
+    holo: holoOf(card),
   };
 }
 function copySummary(c) {
@@ -295,16 +303,20 @@ app.post('/api/create', route(req => {
 
   // 홀로: 종류·세기·모양 이미지(선택). 등록 후에는 바꿀 수 없다.
   const hb = req.body.holo || {};
-  const HOLOS = ['none', 'foil', 'rainbow', 'sparkle', 'cosmos', 'gold', 'frame'];
+  const raw = Array.isArray(hb.layers) ? hb.layers : [{ type: hb.type, i: hb.i }];
+  const layers = raw.slice(0, 2)
+    .map(l => ({ type: HOLOS.includes(l && l.type) ? l.type : 'none', i: Math.max(0.2, Math.min(1, Number(l && l.i) || 0.8)) }))
+    .filter(l => l.type !== 'none');
+  need(layers.length < 2 || layers[0].type !== layers[1].type, '같은 홀로를 두 번 겹칠 수 없습니다');
   const holo = {
-    type: HOLOS.includes(hb.type) ? hb.type : 'none',
-    i: Math.max(0.2, Math.min(1, Number(hb.i) || 0.8)),
-    pat: false,
+    layers, type: layers[0] ? layers[0].type : 'none', i: layers[0] ? layers[0].i : 0.8,
+    pat: false, patTo: [0, 1, 2].includes(Number(hb.patTo)) ? Number(hb.patTo) : 0,
     fit: hb.fit === 'tile' ? 'tile' : 'stretch',
     tile: Math.max(8, Math.min(100, Math.round(Number(hb.tile) || 30))),
   };
+  if (holo.patTo === 1 && layers.length < 2) holo.patTo = 0;
   let holoPattern = null;
-  if (holo.type !== 'none' && req.body.holoPattern) {
+  if (layers.length && req.body.holoPattern) {
     const m = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(String(req.body.holoPattern));
     need(m, '홀로 모양 이미지는 PNG·JPEG·WEBP만 됩니다');
     need(m[2].length < 3e6, '홀로 모양 이미지가 너무 큽니다 (2MB 이하)');
@@ -696,6 +708,32 @@ async function replaceState(next, why) {
   save();
   io.emit('reload');
 }
+app.get('/api/admin/cards', aroute(async () =>
+  Object.values(S.cards).sort((a, b) => b.created - a.created).map(cardSummary)));
+// 카드 삭제: 사본·판매·경매·교환·의뢰를 모두 정리하고 돈은 돌려준다.
+// 이미지·특징 데이터는 저장소에 남겨서, 삭제 전 백업으로 복원하면 카드가 그대로 돌아온다.
+app.post('/api/admin/card/delete', aroute(async req => {
+  const card = S.cards[req.body.id];
+  need(card, '없는 카드입니다');
+  await writeState();
+  await backup.snapshot('before-delete');
+  const ids = new Set(Object.values(S.copies).filter(c => c.cardId === card.id).map(c => c.id));
+  for (const l of Object.values(S.listings)) if (ids.has(l.copyId)) delete S.listings[l.id];
+  let refunds = 0;
+  for (const a of Object.values(S.auctions)) if (ids.has(a.copyId)) {
+    if (a.topBidder) { S.users[a.topBidder].ink += a.topBid; refunds++; }
+    delete S.auctions[a.id];
+  }
+  for (const o of Object.values(S.offers)) if (o.give.some(x => ids.has(x)) || o.want.some(x => ids.has(x))) { closeOffer(o, 'cancel'); refunds++; }
+  if (S.collector) S.collector.orders = S.collector.orders.filter(o => o.cardId !== card.id);
+  for (const id of ids) delete S.copies[id];
+  for (const u of Object.values(S.users)) if (u.claimed) delete u.claimed[card.id];
+  delete S.cards[card.id]; delete feats[card.id]; delete coarse[card.id];
+  imgs.delete(card.id); holoImgs.delete(card.id);
+  news(`운영자가 「${card.name}」 카드를 삭제했습니다 (사본 ${ids.size}장 회수)`, 'system');
+  changed();
+  return { ok: true, copies: ids.size, refunds };
+}));
 app.post('/api/admin/restore', aroute(async req => {
   const k = String(req.body.k || '');
   need(/^bk:\d+:/.test(k), '백업을 고르세요');
